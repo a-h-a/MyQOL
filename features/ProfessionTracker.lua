@@ -89,20 +89,22 @@ local function ShortName(name, expansion)
     return name
 end
 
--- The profession slots the client numbers. GetProfessions() hands back these
--- same indices, so reading them as literals avoids passing a secret value into
--- a client function, which 12.x refuses to addon code.
-local MAX_SLOTS = 7
+-- 12.x numbers the profession slots from 7 up (GetProfessions returns 7, 8, ...
+-- for the two primary professions), not from 1, so the literal sweep runs past
+-- the old five slots. Reading literals at all avoids passing a secret value
+-- into a client function, which the client refuses to addon code.
+local MAX_SLOTS = 14
 
--- Returns the skill lines behind the given slot indices. GetProfessionInfo:
--- name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
-local function SlotLinesFrom(indices)
-    local lines = {}
+-- Appends the skill lines behind `indices` to `lines`, skipping duplicates.
+-- GetProfessionInfo: name, texture, rank, maxRank, numSpells, spellOffset,
+-- skillLine, ...
+local function SlotLinesFrom(indices, lines, seen)
     for _, skillIndex in ipairs(indices) do
         if not Util.IsSecret(skillIndex) then
             local ok, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
             if ok and not Util.IsSecret(skillLine) and type(skillLine) == "number"
-                and skillLine > 0 then
+                and skillLine > 0 and not seen[skillLine] then
+                seen[skillLine] = true
                 lines[#lines + 1] = skillLine
             end
         end
@@ -111,30 +113,30 @@ local function SlotLinesFrom(indices)
     return lines
 end
 
--- The character's own professions. Authoritative: the skill line is the
--- variant the client itself opens from the profession book.
+-- The character's own professions, from the literal slot indices plus whatever
+-- the client names. Both are needed: a secret index cannot be passed on, and a
+-- client that renumbers the slots would otherwise be missed.
 local function SlotLines()
     if type(GetProfessionInfo) ~= "function" then
         return {}
     end
 
+    local lines, seen = {}, {}
+
     local literal = {}
     for position = 1, MAX_SLOTS do
         literal[position] = position
     end
+    SlotLinesFrom(literal, lines, seen)
 
-    local lines = SlotLinesFrom(literal)
-    if #lines > 0 or type(GetProfessions) ~= "function" then
-        return lines
+    if type(GetProfessions) == "function" then
+        local ok, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
+        if ok then
+            SlotLinesFrom({ prof1, prof2, prof3, prof4, prof5 }, lines, seen)
+        end
     end
 
-    -- The literal pass found nothing, so let the client name the slots.
-    local ok, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
-    if not ok then
-        return {}
-    end
-
-    return SlotLinesFrom({ prof1, prof2, prof3, prof4, prof5 })
+    return lines
 end
 
 -- Every profession variant the character has trained, in any expansion, with
@@ -340,19 +342,19 @@ function Tracker:Scan()
     end
 
     local key = name .. "-" .. char.realm
-    if #char.professions == 0 then
-        if answered then
-            ns:Debug(("no concentration for %s"):format(name))
-        else
-            -- Nothing readable: keep what the last login saw instead of
-            -- blanking a report the player relies on.
-            local previous = db.chars[key]
-            if previous and previous.professions then
-                char.professions = previous.professions
-            end
-            ns:Debug(("no concentration readable for %s, keeping %d stored")
-                :format(name, #char.professions))
-        end
+    local previous = db.chars[key]
+    local previousCount = previous and previous.professions and #previous.professions or 0
+
+    if #char.professions == 0 and previousCount > 0 then
+        -- A good snapshot is never replaced by an empty one: an empty read is
+        -- far more often a client that answered before its currency data was
+        -- ready than a character that unlearned every profession.
+        char.professions = previous.professions
+        ns:Debug(("no concentration readable for %s, keeping %d stored")
+            :format(name, previousCount))
+    elseif #char.professions == 0 then
+        ns:Debug(answered and ("no concentration for %s"):format(name)
+            or ("no profession source answered for %s"):format(name))
     else
         ns:Debug(("profession snapshot for %s (%d with concentration, via %s)")
             :format(name, #char.professions, tostring(Tracker.lastStrategy)))

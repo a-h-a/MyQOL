@@ -31,15 +31,27 @@ handed back to `C_TradeSkillUI.GetProfessionInfoBySkillLineID` from addon code:
 the call fails and the snapshot comes out empty. So the scan reads three sources
 in order and keeps the first that yields professions:
 
-| Order | Source | Scope |
+| Order | Source | What it yields |
 | --- | --- | --- |
-| 1 | `GetProfessionInfo(1..7)` with literal slot indices (the values `GetProfessions()` returns) | the character's own professions, all expansions' variants resolved by the client |
-| 2 | `GetAllProfessionTradeSkillLines()`, kept where `info.expansionName == GetExpansionName(GetExpansionLevel())` and `info.skillLevel > 0` | the character's professions in the current expansion only |
+| 1 | `GetProfessionInfo(1..14)` with literal slot indices, plus the values `GetProfessions()` returns | the character's own skill lines. 12.x returns the *base* line here (Alchemy `171`, `expansionName` "Unknown"), which has **no concentration currency** |
+| 2 | `GetAllProfessionTradeSkillLines()`, kept where `info.expansionName == GetExpansionName(GetExpansionLevel())` and `info.skillLevel > 0` | the current-expansion variants (Midnight Alchemy `2906`), which are the ones that carry a currency — this is what feeds the panel today |
 | 3 | the same list, one variant per profession, highest skill line ID | last resort when the expansion name is unreadable |
 
-`skillLevel > 0` is what removes variants the character never trained. When no
-source yields anything, the snapshot an alt already recorded is kept instead of
-being blanked.
+`skillLevel > 0` is what removes variants the character never trained. A source
+that yields skill lines but no readable currency (base lines, gathering
+professions, currency data not loaded yet) makes the scan fall through to the
+next source, and an empty read never overwrites a snapshot the character
+already had: only a real answer replaces a real answer.
+
+Two facts worth keeping when this API changes again, both observed on 12.1.7
+via `/myqol profs debug`:
+
+- the profession slots are numbered from **7** (`GetProfessions()` returns
+  `7, 8, ...` for the two primaries), not from 1, so a literal sweep has to run
+  past the classic five slots or the second profession is lost;
+- `GetProfessionInfoBySkillLineID(171)` reports `expansion Unknown` and
+  `GetConcentrationCurrencyID(171) == 0`, while the Midnight variant resolves to
+  a real concentration currency.
 
 `/myqol profs debug` prints the whole chain (slot values, `GetProfessionInfo`
 returns, `GetProfessionInfoBySkillLineID` result, concentration currency and

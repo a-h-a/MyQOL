@@ -428,43 +428,50 @@ ns.VaultWindow:Hide()
 -- Profession concentration
 --------------------------------------------------------------------------
 
--- Fixtures for the concentration cases: a character with two crafting
--- professions and a gathering one, plus a game-wide list that also holds the
--- older expansion variants it trained, one it never trained at all, and a
--- Midnight profession it does not have.
+-- Fixtures for the concentration cases, shaped like the live client: the
+-- profession slots are numbered from 7, GetProfessionInfo answers with the
+-- *base* skill line (Alchemy 171), and only the current-expansion variant
+-- carries a concentration currency. A gathering profession and a variant the
+-- character never trained sit in the same game-wide list.
 local function professionFixtures()
     Wow.now = 1700000000
     Wow.playerName = "Tester"
     Wow.expansionLevel = 11
     Wow.expansionNames = { [11] = "Midnight" }
     Wow.professions = {
-        { skillIndex = 1, skillLineID = 3030, professionID = 3030, name = "Midnight Alchemy",
-            expansion = "Midnight", skill = 45, maxSkill = 100, currencyID = 1 },
-        { skillIndex = 2, skillLineID = 3031, professionID = 3031, name = "Midnight Inscription",
-            expansion = "Midnight", skill = 30, maxSkill = 100, currencyID = 2 },
-        { skillIndex = 3, skillLineID = 3032, professionID = 3032, name = "Midnight Herbalism",
-            expansion = "Midnight", skill = 60, maxSkill = 100, currencyID = 0 },
+        { skillIndex = 7, skillLineID = 171, professionID = 171, name = "Alchemy",
+            expansion = "Unknown", skill = 45, maxSkill = 100, currencyID = 0 },
+        { skillIndex = 8, skillLineID = 773, professionID = 773, name = "Inscription",
+            expansion = "Unknown", skill = 30, maxSkill = 100, currencyID = 0 },
+        { skillIndex = 9, skillLineID = 182, professionID = 182, name = "Herbalism",
+            expansion = "Unknown", skill = 60, maxSkill = 100, currencyID = 0 },
     }
     Wow.allProfessionVariants = {
-        { skillLineID = 171, professionID = 171, name = "Dragon Isles Alchemy",
-            expansion = "Dragon Isles", skill = 100, maxSkill = 100, currencyID = 3 },
+        { skillLineID = 171, professionID = 171, name = "Alchemy",
+            expansion = "Unknown", skill = 45, maxSkill = 100, currencyID = 0 },
+        { skillLineID = 773, professionID = 773, name = "Inscription",
+            expansion = "Unknown", skill = 30, maxSkill = 100, currencyID = 0 },
+        { skillLineID = 182, professionID = 182, name = "Herbalism",
+            expansion = "Unknown", skill = 60, maxSkill = 100, currencyID = 0 },
+        { skillLineID = 2485, professionID = 2485, name = "Classic Alchemy",
+            expansion = "Classic", skill = 100, maxSkill = 100, currencyID = 0 },
         { skillLineID = 2501, professionID = 2501, name = "Khaz Algar Alchemy",
-            expansion = "Khaz Algar", skill = 0, maxSkill = 100, currencyID = 4 },
-        { skillLineID = 3030, professionID = 3030, name = "Midnight Alchemy",
+            expansion = "Khaz Algar", skill = 0, maxSkill = 100, currencyID = 0 },
+        { skillLineID = 2906, professionID = 2906, name = "Midnight Alchemy",
             expansion = "Midnight", skill = 45, maxSkill = 100, currencyID = 1 },
-        { skillLineID = 3031, professionID = 3031, name = "Midnight Inscription",
+        { skillLineID = 2909, professionID = 2909, name = "Midnight Inscription",
             expansion = "Midnight", skill = 30, maxSkill = 100, currencyID = 2 },
-        { skillLineID = 3033, professionID = 3033, name = "Midnight Blacksmithing",
-            expansion = "Midnight", skill = 0, maxSkill = 100, currencyID = 5 },
+        { skillLineID = 2912, professionID = 2912, name = "Midnight Herbalism",
+            expansion = "Midnight", skill = 60, maxSkill = 100, currencyID = 0 },
+        { skillLineID = 2915, professionID = 2915, name = "Midnight Blacksmithing",
+            expansion = "Midnight", skill = 0, maxSkill = 100, currencyID = 3 },
     }
     Wow.currencies = {
         [1] = { quantity = 785, maxQuantity = 1000, rechargingAmountPerCycle = 10,
             rechargingCycleDurationMS = 3600000 },
         [2] = { quantity = 743, maxQuantity = 1000, rechargingAmountPerCycle = 10,
             rechargingCycleDurationMS = 3600000 },
-        [3] = { quantity = 1000, maxQuantity = 1000 },
-        [4] = { quantity = 0, maxQuantity = 1000 },
-        [5] = { quantity = 0, maxQuantity = 1000 },
+        [3] = { quantity = 0, maxQuantity = 1000 },
     }
 end
 
@@ -610,6 +617,20 @@ for _, message in ipairs(Wow.messages) do
 end
 check(diagnostics, "profs debug prints diagnostics")
 
+-- A source that answers before the currency data is ready must not wipe a
+-- snapshot either: an empty read is not evidence that the alt has no
+-- professions.
+local ns = freshLoad()
+professionFixtures()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(#ns.db.professions.chars["Tester-TestRealm"].professions == 2,
+    "a good snapshot is recorded before the empty read")
+Wow.currencies = {}
+Wow.fire("CURRENCY_DISPLAY_UPDATE")
+local afterEmpty = ns.db.professions.chars["Tester-TestRealm"].professions
+check(#afterEmpty == 2, "an empty read keeps the professions already stored", #afterEmpty)
+
 -- Only the first login of a session goes through the feature's OnEnable, so a
 -- character switch has to be picked up by PLAYER_ENTERING_WORLD - and that
 -- event can arrive before the client answers for professions.
@@ -653,8 +674,16 @@ Wow.fire("PLAYER_LOGIN")
 local literal = ns.db.professions.chars["Tester-TestRealm"] or { professions = {} }
 check(#literal.professions == 2, "literal slot indices work without GetProfessions",
     #literal.professions)
-check(ns.ProfessionTracker.lastStrategy == "character slots",
-    "literal slots are still the preferred source", ns.ProfessionTracker.lastStrategy)
+check(ns.ProfessionTracker.lastStrategy == "current expansion",
+    "slot lines without a concentration currency defer to the expansion list",
+    ns.ProfessionTracker.lastStrategy)
+-- The literal sweep has to reach the client's slot numbering (7, 8, 9), not the
+-- classic 1..5, or a second profession is silently lost.
+Wow.clearMessages()
+ns.HandleCommand("profs debug")
+local slotDump = table.concat(Wow.messages, "\n")
+check(slotDump:find("source 'character slots': 3 skill lines", 1, true),
+    "the literal sweep covers the slot indices above 7", slotDump)
 _G.GetProfessions = function()
     local slots = {}
     for index, profession in ipairs(Wow.professions) do
