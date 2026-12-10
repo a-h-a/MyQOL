@@ -266,25 +266,31 @@ local function Refresh()
     end
 end
 
+local function ScanAndRefresh()
+    Tracker:Scan()
+    Refresh()
+end
+
 local feature = ns:NewFeature({
     name = FEATURE,
     title = "Great Vault tracker",
     description = "Remembers each alt's vault progress and flags what needs doing",
     defaultEnabled = true,
     OnEnable = function(self)
-        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, function()
-            Tracker:Scan()
-            Refresh()
-        end)
-        ns:RegisterEvent("WEEKLY_REWARDS_UPDATE", self, function()
-            Tracker:Scan()
-            Refresh()
-        end)
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, ScanAndRefresh)
+        ns:RegisterEvent("WEEKLY_REWARDS_UPDATE", self, ScanAndRefresh)
         ns:RegisterCommand("vault", "Alts that still need vault work", function()
-            ns.VaultWindow:Toggle()
+            if ns.VaultWindow:IsShown() then
+                ns.VaultWindow:Hide()
+            else
+                -- Only the first login of a session reaches OnEnable, so read
+                -- the character the player is on whenever the panel opens.
+                ScanAndRefresh()
+                ns.VaultWindow:Show()
+            end
         end)
 
-        Tracker:Scan()
+        ScanAndRefresh()
     end,
     OnDisable = function(self)
         ns:UnregisterAllEvents(self)

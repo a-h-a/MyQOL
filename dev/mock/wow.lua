@@ -20,6 +20,7 @@ local Wow = {
         hasRewards = false,
         currentPeriod = true,
     },
+    timers = {},                 -- pending C_Timer.After callbacks
     professions = {},            -- the character's own professions (with skillIndex)
     allProfessionVariants = {},  -- one entry per expansion variant in the game
     currencies = {},
@@ -134,6 +135,7 @@ function Wow.reset()
     Wow.frames = {}
     Wow.fontStrings = {}
     Wow.messages = {}
+    Wow.timers = {}
 end
 
 function Wow.install()
@@ -360,7 +362,22 @@ function Wow.install()
         end,
     }
 
+    _G.C_Timer = {
+        After = function(delay, callback)
+            Wow.timers[#Wow.timers + 1] = { delay = delay, callback = callback }
+        end,
+    }
+
     _G.SlashCmdList = {}
+end
+
+-- Runs every scheduled timer, the way the client would after their delay.
+function Wow.runTimers()
+    local pending = Wow.timers
+    Wow.timers = {}
+    for _, timer in ipairs(pending) do
+        timer.callback()
+    end
 end
 
 -- Fires an event into every frame registered for it, the way the client does.

@@ -46,6 +46,18 @@ returns, `GetProfessionInfoBySkillLineID` result, concentration currency and
 its quantity, the trained-variant list, and which source produced the last
 snapshot) without tripping over secret values. Use it when the window is empty.
 
+## When a snapshot is taken
+
+`OnEnable` runs once per session — for the first character logged in — so every
+later login is reached through `PLAYER_ENTERING_WORLD`. The client can fire that
+event before it answers for professions, which used to leave the alt
+unrecorded and the panel showing only that first character. A login that reads
+nothing now retries once after three seconds.
+
+Opening the panel rescans the current character before drawing, so the panel
+always reflects the character the player is on. `SKILL_LINES_CHANGED` and
+`CURRENCY_DISPLAY_UPDATE` keep that character fresh while playing.
+
 `ProfessionInfo.professionName` carries the expansion prefix ("Midnight
 Alchemy"); the snapshot strips it using the `expansionName` field that comes back
 with it.
@@ -150,7 +162,10 @@ Still needs a client:
    profession UI; if it drifts, the recharge assumption is wrong and only the
    captured value should be trusted.
 6. Log into a second alt with a different profession pair and confirm both are
-   listed and ordered by fill.
+   listed and ordered by fill — including the alt logged in second, which is the
+   case the login-retry exists for.
+7. Log into an alt and open the panel immediately; the character that is
+   currently logged in must be listed.
 
 `/dump MyQolDB.professions` shows the captured snapshots.
 

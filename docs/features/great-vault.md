@@ -101,6 +101,9 @@ Still needs a client:
 3. After claiming, `/myqol vault` should stop marking that alt (the next
    `WEEKLY_REWARDS_UPDATE` rescans).
 4. Log into two alts and confirm both entries appear with the right numbers.
+   Only the first login of a session goes through the feature's `OnEnable`, so
+   the second alt is recorded by `PLAYER_ENTERING_WORLD` or by opening the
+   panel — which rescans the character the player is on before drawing.
 5. Wait for (or force) a reset: the previous week's alts must move to the stale
    footer, never into the list.
 

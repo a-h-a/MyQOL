@@ -415,6 +415,15 @@ local toggled, toggleError = pcall(function()
 end)
 check(toggled and not ns.VaultWindow:IsShown(), "toggle hides the window", toggleError)
 
+-- Only the first login of a session reaches OnEnable, so opening the panel has
+-- to read the character the player is on.
+Wow.playerName = "VaultAlt"
+ns.HandleCommand("vault")
+check(ns.db.vault.chars["VaultAlt-TestRealm"] ~= nil,
+    "opening the vault panel scans the current character")
+Wow.playerName = "Tester"
+ns.VaultWindow:Hide()
+
 --------------------------------------------------------------------------
 -- Profession concentration
 --------------------------------------------------------------------------
@@ -599,6 +608,39 @@ for _, message in ipairs(Wow.messages) do
     end
 end
 check(diagnostics, "profs debug prints diagnostics")
+
+-- Only the first login of a session goes through the feature's OnEnable, so a
+-- character switch has to be picked up by PLAYER_ENTERING_WORLD - and that
+-- event can arrive before the client answers for professions.
+local ns = freshLoad()
+professionFixtures()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(ns.db.professions.chars["Tester-TestRealm"] ~= nil, "the first login is recorded")
+
+Wow.playerName = "Alt"
+Wow.professions = {}
+Wow.allProfessionVariants = {}
+Wow.fire("PLAYER_ENTERING_WORLD", false, false)
+check(#Wow.timers == 1, "a login that reads nothing schedules a retry", #Wow.timers)
+
+professionFixtures()
+Wow.playerName = "Alt"
+Wow.runTimers()
+
+local alt = ns.db.professions.chars["Alt-TestRealm"] or { professions = {} }
+check(#alt.professions == 2, "the retried scan records the alt", #alt.professions)
+rows = ns.ProfessionTracker:GetReport()
+check(#rows == 2, "both characters are reported", #rows)
+
+-- Opening the panel reads the character the player is on, even when no scan
+-- event ran for it.
+professionFixtures()
+Wow.playerName = "Third"
+ns.HandleCommand("profs")
+local third = ns.db.professions.chars["Third-TestRealm"] or { professions = {} }
+check(#third.professions == 2, "opening the panel scans the current character",
+    #third.professions)
 
 -- Ordering is by concentration, highest first.
 local ns = freshLoad()

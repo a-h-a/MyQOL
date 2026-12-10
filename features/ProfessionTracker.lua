@@ -555,35 +555,58 @@ local function Refresh()
     end
 end
 
+local function ScanAndRefresh()
+    local char = Tracker:Scan()
+    Refresh()
+    return char
+end
+
+-- Logging into a character other than the first one of the session only ever
+-- reaches the tracker through PLAYER_ENTERING_WORLD, and the client can fire
+-- that before it answers for professions. One delayed retry covers the
+-- ordering; without it the alt is never recorded and the report keeps showing
+-- the character the addon was enabled on.
+local RETRY_SECONDS = 3
+
+local function ScanOnLogin()
+    local char = ScanAndRefresh()
+    if not char or #char.professions > 0 then
+        return
+    end
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(RETRY_SECONDS, ScanAndRefresh)
+    end
+end
+
 ns:NewFeature({
     name = FEATURE,
     title = "Profession concentration",
     description = "Concentration per alt and profession, projected to the current time",
     defaultEnabled = true,
     OnEnable = function(self)
-        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, function()
-            Tracker:Scan()
-            Refresh()
-        end)
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, ScanOnLogin)
         ns:RegisterEvent("SKILL_LINES_CHANGED", self, function()
-            Tracker:Scan()
-            Refresh()
+            ScanAndRefresh()
         end)
         ns:RegisterEvent("CURRENCY_DISPLAY_UPDATE", self, function()
-            Tracker:Scan()
-            Refresh()
+            ScanAndRefresh()
         end)
         ns:RegisterCommand("profs", "Concentration across alts (debug for diagnostics)",
             function(rest)
                 local verb = type(rest) == "string" and rest:match("^%s*(%S*)") or ""
                 if verb == "debug" then
                     Tracker:PrintDebug()
+                elseif ns.ProfessionWindow:IsShown() then
+                    ns.ProfessionWindow:Hide()
                 else
-                    ns.ProfessionWindow:Toggle()
+                    -- Whatever character the player is on can be read right
+                    -- now, so opening the panel captures it first.
+                    ScanAndRefresh()
+                    ns.ProfessionWindow:Show()
                 end
             end)
 
-        Tracker:Scan()
+        ScanOnLogin()
     end,
     OnDisable = function(self)
         ns:UnregisterAllEvents(self)
