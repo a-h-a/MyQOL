@@ -434,6 +434,7 @@ ns.VaultWindow:Hide()
 -- Midnight profession it does not have.
 local function professionFixtures()
     Wow.now = 1700000000
+    Wow.playerName = "Tester"
     Wow.expansionLevel = 11
     Wow.expansionNames = { [11] = "Midnight" }
     Wow.professions = {
@@ -642,6 +643,35 @@ local third = ns.db.professions.chars["Third-TestRealm"] or { professions = {} }
 check(#third.professions == 2, "opening the panel scans the current character",
     #third.professions)
 
+-- The slot indices are literals, so a client that makes GetProfessions itself
+-- unreadable still yields the character's professions.
+local ns = freshLoad()
+professionFixtures()
+_G.GetProfessions = nil
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+local literal = ns.db.professions.chars["Tester-TestRealm"] or { professions = {} }
+check(#literal.professions == 2, "literal slot indices work without GetProfessions",
+    #literal.professions)
+check(ns.ProfessionTracker.lastStrategy == "character slots",
+    "literal slots are still the preferred source", ns.ProfessionTracker.lastStrategy)
+_G.GetProfessions = function()
+    local slots = {}
+    for index, profession in ipairs(Wow.professions) do
+        slots[index] = profession.skillIndex
+    end
+    return unpack(slots)
+end
+
+-- The diagnostic dump names the stored characters, so "nothing stored" and
+-- "stored but not drawn" can be told apart.
+Wow.clearMessages()
+ns.HandleCommand("profs debug")
+local dump = table.concat(Wow.messages, "\n")
+check(dump:find("stored characters: 1", 1, true), "debug reports the stored character count")
+check(dump:find("Tester-TestRealm: 2 profession(s)", 1, true),
+    "debug lists each stored character", dump)
+
 -- Ordering is by concentration, highest first.
 local ns = freshLoad()
 Wow.fire("ADDON_LOADED", "MyQol")
@@ -660,7 +690,8 @@ check(#rows == 2, "every alt with concentration is listed", #rows)
 check(rows[1].name == "A" and rows[2].name == "B", "highest concentration sorts first")
 
 -- Window rendering for the professions view: one line per character, both
--- professions separated by a pipe.
+-- professions separated by a pipe. A character with nothing readable is
+-- counted in the footer instead of disappearing without a trace.
 ns.db.professions = { chars = {
     ["A-Realm"] = { name = "A", class = "HUNTER", lastSeen = Wow.now,
         professions = {
@@ -669,6 +700,8 @@ ns.db.professions = { chars = {
             { name = "Inscription", current = 743, max = 1000, capturedAt = Wow.now,
                 rechargeAmount = 0, rechargeCycleSeconds = 0 },
         } },
+    ["Silent-Realm"] = { name = "Silent", class = "MAGE", lastSeen = Wow.now,
+        professions = {} },
 } }
 
 local built, buildError = pcall(function()
@@ -687,6 +720,8 @@ local plainText = renderedText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
 check(plainText:find("Alchemy 1000/1000 | Inscription 743/1000", 1, true),
     "both professions render on one line, pipe separated", plainText)
 check(renderedText:find("|cff33ff33"), "capped value is highlighted")
+check(plainText:find("1 alt(s) recorded no concentration", 1, true),
+    "characters without concentration are reported in the footer", plainText)
 
 -- Profession rows beyond the cap are counted in the footer.
 ns.db.professions = { chars = {} }
@@ -712,6 +747,32 @@ check(ns:GetCommands().profs ~= nil, "profs command registered while the feature
 ns:SetFeatureEnabled("profession-tracker", false)
 check(ns:GetCommands().profs == nil, "profs command removed when the feature is off")
 check(not ns.ProfessionWindow:IsShown(), "disabling the feature hides the window")
+
+-- Saved variables survive a logout: a character recorded in an earlier session
+-- must still be reported when a different character logs in later.
+MyQolDB = nil
+professionFixtures()
+Wow.playerName = "Earlier"
+local ns = loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(ns.db.professions.chars["Earlier-TestRealm"] ~= nil,
+    "the earlier session recorded its character")
+
+local savedDb = MyQolDB
+professionFixtures()
+Wow.playerName = "Later"
+MyQolDB = savedDb
+ns = loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(ns.db.professions.chars["Earlier-TestRealm"] ~= nil,
+    "the earlier character survives the next login")
+check(ns.db.professions.chars["Later-TestRealm"] ~= nil,
+    "the later character is added to the same table")
+check(#ns.ProfessionTracker:GetReport() == 2, "both characters are reported after a relog",
+    #ns.ProfessionTracker:GetReport())
+Wow.playerName = "Tester"
 
 --------------------------------------------------------------------------
 -- Util

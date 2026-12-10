@@ -130,7 +130,7 @@ end
 
 function Window:Refresh()
     local frame = self:Ensure()
-    local report = ns.ProfessionTracker:GetReport()
+    local report, silent = ns.ProfessionTracker:GetReport()
 
     local index = 0
     local shown = math.min(#report, MAX_ROWS)
@@ -162,11 +162,18 @@ function Window:Refresh()
     end
 
     local hidden = #report - shown
-    frame.Footer:SetText(hidden > 0
-        and ("|cff888888%d more (log the rest of your alts in to see them)|r"):format(hidden)
-        or "")
+    local footer = {}
+    if hidden > 0 then
+        footer[#footer + 1] = ("%d more (log the rest of your alts in to see them)"):format(hidden)
+    end
+    -- A character with nothing to show is not hidden without a trace: a read
+    -- the client refused looks exactly like a gathering-only alt otherwise.
+    if silent > 0 then
+        footer[#footer + 1] = ("%d alt(s) recorded no concentration (/mq profs debug)"):format(silent)
+    end
 
-    frame:SetHeight(40 + index * ROW_HEIGHT + (hidden > 0 and 18 or 0) + PADDING)
+    frame.Footer:SetText(#footer > 0 and ("|cff888888" .. table.concat(footer, "  ") .. "|r") or "")
+    frame:SetHeight(40 + index * ROW_HEIGHT + (#footer > 0 and 18 or 0) + PADDING)
 end
 
 function Window:IsShown()

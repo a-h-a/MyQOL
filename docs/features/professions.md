@@ -33,7 +33,7 @@ in order and keeps the first that yields professions:
 
 | Order | Source | Scope |
 | --- | --- | --- |
-| 1 | `GetProfessions()` → `GetProfessionInfo()` | the character's own slots, all expansions' variants resolved by the client |
+| 1 | `GetProfessionInfo(1..7)` with literal slot indices (the values `GetProfessions()` returns) | the character's own professions, all expansions' variants resolved by the client |
 | 2 | `GetAllProfessionTradeSkillLines()`, kept where `info.expansionName == GetExpansionName(GetExpansionLevel())` and `info.skillLevel > 0` | the character's professions in the current expansion only |
 | 3 | the same list, one variant per profession, highest skill line ID | last resort when the expansion name is unreadable |
 
@@ -43,8 +43,10 @@ being blanked.
 
 `/myqol profs debug` prints the whole chain (slot values, `GetProfessionInfo`
 returns, `GetProfessionInfoBySkillLineID` result, concentration currency and
-its quantity, the trained-variant list, and which source produced the last
-snapshot) without tripping over secret values. Use it when the window is empty.
+its quantity, the trained-variant list, which source produced the last snapshot,
+and every character the saved variables hold) without tripping over secret
+values. Use it when the window is empty: it separates "nothing was stored" from
+"stored but not drawn".
 
 ## When a snapshot is taken
 
@@ -137,7 +139,9 @@ so the numbers stay readable at 470px. Projection still applies, so the numbers
 already account for regeneration while the alt was offline.
 
 At most 14 rows are drawn; the rest are counted in the footer. Twelve alts would
-otherwise be taller than a 1080p screen.
+otherwise be taller than a 1080p screen. A character that recorded no
+concentration at all is named in the footer too, so an alt that the client
+refused to answer for does not simply vanish from the list.
 
 Captured secrets are dropped rather than formatted; a profession with secret
 data simply does not appear.

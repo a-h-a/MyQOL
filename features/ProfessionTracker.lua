@@ -89,25 +89,19 @@ local function ShortName(name, expansion)
     return name
 end
 
--- The character's own profession slots. Authoritative: the skill line is the
--- variant the client itself opens from the profession book.
-local function SlotLines()
-    if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then
-        return {}
-    end
+-- The profession slots the client numbers. GetProfessions() hands back these
+-- same indices, so reading them as literals avoids passing a secret value into
+-- a client function, which 12.x refuses to addon code.
+local MAX_SLOTS = 7
 
-    local ok, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
-    if not ok then
-        return {}
-    end
-
+-- Returns the skill lines behind the given slot indices. GetProfessionInfo:
+-- name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
+local function SlotLinesFrom(indices)
     local lines = {}
-    for _, skillIndex in ipairs({ prof1, prof2, prof3, prof4, prof5 }) do
+    for _, skillIndex in ipairs(indices) do
         if not Util.IsSecret(skillIndex) then
-            -- GetProfessionInfo: name, texture, rank, maxRank, numSpells,
-            -- spellOffset, skillLine, ...
-            local infoOk, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
-            if infoOk and not Util.IsSecret(skillLine) and type(skillLine) == "number"
+            local ok, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
+            if ok and not Util.IsSecret(skillLine) and type(skillLine) == "number"
                 and skillLine > 0 then
                 lines[#lines + 1] = skillLine
             end
@@ -115,6 +109,32 @@ local function SlotLines()
     end
 
     return lines
+end
+
+-- The character's own professions. Authoritative: the skill line is the
+-- variant the client itself opens from the profession book.
+local function SlotLines()
+    if type(GetProfessionInfo) ~= "function" then
+        return {}
+    end
+
+    local literal = {}
+    for position = 1, MAX_SLOTS do
+        literal[position] = position
+    end
+
+    local lines = SlotLinesFrom(literal)
+    if #lines > 0 or type(GetProfessions) ~= "function" then
+        return lines
+    end
+
+    -- The literal pass found nothing, so let the client name the slots.
+    local ok, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
+    if not ok then
+        return {}
+    end
+
+    return SlotLinesFrom({ prof1, prof2, prof3, prof4, prof5 })
 end
 
 -- Every profession variant the character has trained, in any expansion, with
@@ -363,11 +383,15 @@ function Tracker:Project(profession, now)
     return math.min(max, current + cycles * amount)
 end
 
+-- Returns the rows to draw plus the number of recorded characters that have
+-- no concentration to show (gathering only, or a read the client refused), so
+-- the window can say so instead of hiding them.
 local function BuildRows()
     local db = ns.db and ns.db.professions
     local rows = {}
+    local silent = 0
     if not db or not db.chars then
-        return rows
+        return rows, silent
     end
 
     local now = time()
@@ -403,6 +427,8 @@ local function BuildRows()
                 bestPercent = bestPercent,
                 professions = professions,
             }
+        else
+            silent = silent + 1
         end
     end
 
@@ -417,10 +443,11 @@ local function BuildRows()
         return a.realm < b.realm
     end)
 
-    return rows
+    return rows, silent
 end
 
 -- One row per character, with that character's professions in slot order.
+-- The second return value counts characters stored without concentration.
 function Tracker:GetReport()
     return BuildRows()
 end
@@ -446,6 +473,22 @@ local function Describe(value)
         return "<table>"
     end
     return tostring(value)
+end
+
+-- "3h ago" reads better than an epoch in a chat dump.
+local function DescribeAge(lastSeen)
+    if type(lastSeen) ~= "number" then
+        return "never"
+    end
+
+    local seconds = time() - lastSeen
+    if seconds < 60 then
+        return "just now"
+    end
+    if seconds < 3600 then
+        return ("%dm ago"):format(math.floor(seconds / 60))
+    end
+    return ("%dh ago"):format(math.floor(seconds / 3600))
 end
 
 local function DescribeCurrency(professionID)
@@ -543,6 +586,20 @@ function Tracker:PrintDebug()
         ns:Print(("  source '%s': %d skill lines"):format(strategy.name, #strategy.lines()))
     end
     ns:Print(("  last snapshot from: %s"):format(tostring(Tracker.lastStrategy or "none")))
+
+    -- What the saved variables hold, so "nothing stored" and "stored but not
+    -- shown" can be told apart from the output.
+    local db = ns.db and ns.db.professions
+    local stored = {}
+    for key, char in pairs((db and db.chars) or {}) do
+        stored[#stored + 1] = ("%s: %d profession(s), last seen %s"):format(
+            key, #(char.professions or {}), DescribeAge(char.lastSeen))
+    end
+    table.sort(stored)
+    ns:Print(("  stored characters: %d"):format(#stored))
+    for _, line in ipairs(stored) do
+        ns:Print("    " .. line)
+    end
 end
 
 --------------------------------------------------------------------------
