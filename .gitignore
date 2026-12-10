@@ -1,0 +1,26 @@
+# World of Warcraft addon - project specific ignores
+
+# SavedVariables, backups, client leftovers
+*.lua.bak
+*.lua.old
+*_SavedVariables.lua
+WTF/
+
+# Offline test toolchain (built locally, see dev/README.md)
+dev/.toolchain/
+*.tar.gz
+
+# Local-only symlink to the WoW UI sources
+wow-ui-source
+
+# OS / editor
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.iml
+
+# Local skill symlink (third-party, not shipped)
+.agents/

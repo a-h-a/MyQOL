@@ -1,0 +1,297 @@
+-- dev/run.lua - offline test suite for the addon core.
+--
+-- Run it with `dev/check.sh` (syntax check + these tests) or directly:
+--   dev/.toolchain/lua-5.1.5/src/lua dev/run.lua
+-- from the addon root. It loads the real Lua files in TOC order against the
+-- mock in dev/mock/wow.lua, so nothing here needs a game client.
+
+package.path = "dev/mock/?.lua;" .. package.path
+local Wow = require("wow")
+
+Wow.install()
+
+local checks = 0
+local failures = {}
+
+local function check(condition, label, detail)
+    checks = checks + 1
+    if condition then
+        return true
+    end
+    failures[#failures + 1] = label .. (detail and (" (" .. tostring(detail) .. ")") or "")
+    return false
+end
+
+local function readTOC()
+    local files = {}
+    for line in io.lines("MyQol.toc") do
+        line = line:gsub("%s+$", "")
+        if line ~= "" and line:sub(1, 2) ~= "##" and line:sub(-4) == ".lua" then
+            files[#files + 1] = line
+        end
+    end
+    return files
+end
+
+local files = readTOC()
+check(#files > 0, "MyQol.toc lists at least one Lua file")
+
+-- Each call is a clean addon load: fresh namespace, fresh frames. The caller
+-- controls what the client restored into MyQolDB, which matters for the
+-- migration case.
+local function loadAddon()
+    Wow.reset()
+    local ns = {}
+    for _, path in ipairs(files) do
+        local chunk, err = loadfile(path)
+        if not chunk then
+            error("cannot load " .. path .. ": " .. tostring(err))
+        end
+        chunk("MyQol", ns)
+    end
+    return ns
+end
+
+-- Same as loadAddon, but as if this character had never run the addon.
+local function freshLoad()
+    MyQolDB = nil
+    return loadAddon()
+end
+
+--------------------------------------------------------------------------
+-- Bootstrap and saved variables
+--------------------------------------------------------------------------
+
+local ns = loadAddon()
+check(ns.name == "MyQol", "namespace name comes from ...", ns.name)
+check(ns.version == "0.1.0", "version read from TOC", ns.version)
+check(type(ns.Util) == "table", "Util is exposed on the namespace")
+check(_G.SLASH_MYQOL1 == "/myqol", "slash command registered", _G.SLASH_MYQOL1)
+
+check(MyQolDB == nil, "saved variables not touched before ADDON_LOADED")
+
+Wow.fire("ADDON_LOADED", "SomeOtherAddon")
+check(MyQolDB == nil, "ignores ADDON_LOADED for another addon")
+
+Wow.fire("ADDON_LOADED", "MyQol")
+check(type(MyQolDB) == "table", "MyQolDB created on ADDON_LOADED")
+check(type(ns.db) == "table", "ns.db points at saved variables")
+check(ns.db.version == 1, "schema version written", ns.db.version)
+check(ns.db.enabled == true, "master switch defaults on")
+check(ns:IsEnabled(), "IsEnabled reflects the master switch")
+check(type(ns.db.features) == "table", "feature overrides table exists")
+
+-- Migration: an old db missing every default is repaired in one pass.
+MyQolDB = { version = 0, enabled = false }
+ns = loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+check(ns.db.version == 1, "db version migrated", ns.db.version)
+check(ns.db.enabled == false, "migration keeps existing values")
+check(ns.db.debug == false, "migration fills missing defaults")
+check(type(ns.db.features) == "table", "migration creates features table")
+
+--------------------------------------------------------------------------
+-- Feature lifecycle
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+local events = {}
+
+local demo = ns:NewFeature({
+    name = "demo",
+    title = "Demo feature",
+    description = "used by the test suite",
+    defaultEnabled = true,
+    OnEnable = function()
+        events[#events + 1] = "enable"
+    end,
+    OnDisable = function()
+        events[#events + 1] = "disable"
+    end,
+})
+
+check(demo.name == "demo", "NewFeature returns the feature")
+check(#ns:GetFeatures() == 1, "feature registry lists the feature")
+check(ns:GetFeature("demo") == demo, "GetFeature finds it by name")
+
+local duplicateOK = pcall(function()
+    ns:NewFeature({ name = "demo" })
+end)
+check(not duplicateOK, "duplicate feature names are rejected")
+
+Wow.fire("ADDON_LOADED", "MyQol")
+check(#events == 0, "features are not enabled before PLAYER_LOGIN")
+
+Wow.fire("PLAYER_LOGIN")
+check(#events == 1 and events[1] == "enable", "PLAYER_LOGIN enables default-on features", table.concat(events, ","))
+check(ns:IsFeatureEnabled("demo"), "IsFeatureEnabled follows the default")
+check(ns.db.features["demo"] == nil, "defaults are not persisted until changed")
+
+local changed = ns:SetFeatureEnabled("demo", false)
+check(changed == true, "disabling reports a change")
+check(events[#events] == "disable", "OnDisable ran")
+check(ns.db.features["demo"] == false, "explicit false is persisted")
+
+changed = ns:SetFeatureEnabled("demo", false)
+check(changed == false, "repeating the same state is not a change")
+check(#events == 2, "hooks do not run twice for the same state", #events)
+
+local unknownChanged, unknownErr = ns:SetFeatureEnabled("nope", true)
+check(unknownChanged == false and unknownErr ~= nil, "unknown feature reports an error")
+
+-- Master switch gates every feature without forgetting their own state.
+ns:SetFeatureEnabled("demo", true)
+events = {}
+ns:SetEnabled(false)
+check(not ns:IsFeatureEnabled("demo"), "master switch off hides features")
+check(events[#events] == "disable", "master switch off disables features")
+check(ns.db.features["demo"] == true, "master switch keeps per-feature state")
+
+ns:SetEnabled(true)
+check(ns:IsFeatureEnabled("demo"), "master switch on restores features")
+check(events[#events] == "enable", "master switch on re-enables features")
+
+-- Feature hooks that throw must not break the lifecycle.
+local bad = ns:NewFeature({
+    name = "bad",
+    defaultEnabled = false,
+    OnEnable = function()
+        error("boom")
+    end,
+})
+Wow.clearMessages()
+ns:SetFeatureEnabled("bad", true)
+check(#Wow.messages > 0 and Wow.output():find("failed"), "failing feature hooks are reported, not fatal")
+
+--------------------------------------------------------------------------
+-- Event dispatch
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.fire("ADDON_LOADED", "MyQol")
+
+local order = {}
+ns:RegisterEvent("DUMMY_EVENT", "a", function(event, value)
+    order[#order + 1] = "a:" .. tostring(value)
+end)
+ns:RegisterEvent("DUMMY_EVENT", "b", function()
+    error("handler failure")
+end)
+ns:RegisterEvent("DUMMY_EVENT", "c", function(event, value)
+    order[#order + 1] = "c:" .. tostring(value)
+end)
+
+Wow.clearMessages()
+Wow.fire("DUMMY_EVENT", 7)
+check(#order == 2, "other handlers still run when one errors", table.concat(order, ","))
+check(Wow.output():find("error handling DUMMY_EVENT"), "handler errors are reported")
+
+ns:UnregisterEvent("DUMMY_EVENT", "a")
+ns:UnregisterEvent("DUMMY_EVENT", "b")
+ns:UnregisterEvent("DUMMY_EVENT", "c")
+order = {}
+Wow.fire("DUMMY_EVENT", 1)
+check(#order == 0, "unregistered handlers are not called")
+
+local frame = Wow.frames[1]
+check(frame ~= nil, "the addon owns a dispatch frame")
+if frame then
+    check(not frame:IsEventRegistered("DUMMY_EVENT"), "frame unregisters an event nobody listens to")
+    check(frame:IsEventRegistered("PLAYER_LOGIN"), "frame keeps events that still have listeners")
+end
+
+--------------------------------------------------------------------------
+-- Slash commands
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+local touched = 0
+ns:NewFeature({
+    name = "cmd",
+    title = "Command feature",
+    description = "toggle me",
+    OnEnable = function()
+        touched = touched + 1
+    end,
+    OnDisable = function()
+        touched = touched + 1
+    end,
+})
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+ns.HandleCommand("disable cmd")
+check(not ns:IsFeatureEnabled("cmd"), "/myqol disable works")
+check(Wow.output():find("cmd is now off"), "disable is reported", Wow.lastMessage())
+
+ns.HandleCommand("enable cmd")
+check(ns:IsFeatureEnabled("cmd"), "/myqol enable works")
+
+ns.HandleCommand("toggle cmd")
+check(not ns:IsFeatureEnabled("cmd"), "/myqol toggle flips state")
+
+ns.HandleCommand("list")
+local listing = Wow.output()
+check(listing:find("Command feature"), "list shows feature titles")
+
+Wow.clearMessages()
+ns.HandleCommand("nonsense")
+check(Wow.output():find("unknown command"), "unknown commands are reported")
+check(Wow.output():find("commands:"), "unknown commands print help")
+
+ns.HandleCommand("enable missing")
+check(Wow.output():find("unknown feature"), "enabling an unknown feature is reported")
+
+ns.HandleCommand("off")
+check(not ns:IsEnabled(), "/myqol off flips the master switch")
+ns.HandleCommand("on")
+check(ns:IsEnabled(), "/myqol on flips it back")
+
+ns:SetFeatureEnabled("cmd", false)
+ns.HandleCommand("reset")
+check(ns:IsEnabled(), "reset restores the master switch default")
+check(ns:IsFeatureEnabled("cmd"), "reset restores feature defaults")
+
+--------------------------------------------------------------------------
+-- Util
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+check(ns.Util.IsSecret(1) == false, "IsSecret is false when the API is absent")
+
+_G.issecretvalue = function(value)
+    return value == "secret"
+end
+check(ns.Util.IsSecret("secret") == true, "IsSecret detects secret values")
+check(ns.Util.IsSecret("public") == false, "IsSecret passes public values")
+local safe, wasSecret = ns.Util.SafeValue("secret")
+check(safe == nil and wasSecret == true, "SafeValue reports secret values")
+safe, wasSecret = ns.Util.SafeValue(42)
+check(safe == 42 and wasSecret == false, "SafeValue returns public values")
+_G.issecretvalue = nil
+
+local source = { a = 1, nested = { b = 2 } }
+local copy = ns.Util.Copy(source)
+copy.nested.b = 3
+check(source.nested.b == 2, "Copy is deep")
+check(ns.Util.Copy("x") == "x", "Copy passes scalars through")
+
+local target = { keep = "yes", nested = { old = true } }
+ns.Util.FillDefaults(target, { keep = "no", added = 1, nested = { old = false, fresh = true } })
+check(target.keep == "yes", "FillDefaults keeps existing values")
+check(target.added == 1, "FillDefaults adds missing values")
+check(target.nested.old == true and target.nested.fresh == true, "FillDefaults merges nested tables")
+
+--------------------------------------------------------------------------
+-- Report
+--------------------------------------------------------------------------
+
+if #failures > 0 then
+    io.stderr:write(("\n%d/%d checks failed:\n"):format(#failures, checks))
+    for _, failure in ipairs(failures) do
+        io.stderr:write("  - " .. failure .. "\n")
+    end
+    os.exit(1)
+end
+
+print(("%d checks passed"):format(checks))

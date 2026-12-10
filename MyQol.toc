@@ -1,0 +1,11 @@
+## Interface: 120107
+## Title: MyQol
+## Notes: Personal quality-of-life features, each independently toggleable.
+## Author: arjen
+## Version: 0.1.0
+## SavedVariables: MyQolDB
+## X-Category: Interface Enhancements
+
+Util.lua
+Core.lua
+Commands.lua
