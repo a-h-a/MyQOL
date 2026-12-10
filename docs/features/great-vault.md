@@ -77,7 +77,9 @@ Raid 2/3 - Dungeons 1/2 - Delves 0/3
 Old                       (stale count in the footer)
 ```
 
-- Rows reuse a fixed pool; the frame height follows the row count.
+- Rows reuse a fixed pool; the frame height follows the row count, up to 14
+  rows. Anything beyond that is counted in the footer rather than drawn off
+  screen (12 alts can already exceed a 1080p screen).
 - Position is saved on drag stop and restored on login.
 - `Esc` closes it (`UISpecialFrames`).
 

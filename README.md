@@ -13,8 +13,9 @@ a large multi-purpose addon.
 | Feature | What it does | Command |
 |---|---|---|
 | Great Vault tracker | Remembers each alt's vault progress; lists the alts that still have a reward waiting or a slot part-finished | `/myqol vault` |
+| Profession concentration | Concentration per alt and profession, projected forward to now, capped professions first | `/myqol profs` |
 
-Details and data model: [docs/features/great-vault.md](docs/features/great-vault.md).
+Details and data models: [docs/features/](docs/features/).
 
 ## Layout
 

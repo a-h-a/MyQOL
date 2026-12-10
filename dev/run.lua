@@ -386,10 +386,151 @@ local refreshed, refreshError = pcall(function()
 end)
 check(refreshed, "window refreshes with no rows", refreshError)
 
+-- Rows beyond the window cap are counted, not drawn off-screen.
+for index = 1, 16 do
+    ns.db.vault.chars[("Alt%d-Realm"):format(index)] = {
+        name = ("Alt%d"):format(index), realm = "Realm", class = "HUNTER", ilvl = 600,
+        week = ns.db.vault.weekResetAt, claimable = true, slots = {},
+    }
+end
+ns.VaultWindow:Refresh()
+check(#ns.VaultWindow.rows == 14, "vault window caps the rows it draws", #ns.VaultWindow.rows)
+
+local capped = {}
+for _, fontString in ipairs(Wow.fontStrings) do
+    capped[#capped + 1] = fontString.text or ""
+end
+check(table.concat(capped, " "):find("2 more"), "vault window reports the hidden rows")
+
 local toggled, toggleError = pcall(function()
     ns.VaultWindow:Toggle()
 end)
 check(toggled and not ns.VaultWindow:IsShown(), "toggle hides the window", toggleError)
+
+--------------------------------------------------------------------------
+-- Profession concentration
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.now = 1700000000
+Wow.professions = {
+    { skillLineID = 171, professionID = 171, name = "Alchemy", skill = 100, maxSkill = 100, currencyID = 1 },
+    { skillLineID = 182, professionID = 182, name = "Herbalism", skill = 100, maxSkill = 100, currencyID = 0 },
+}
+Wow.currencies = {
+    [1] = { quantity = 500, maxQuantity = 1000, rechargingAmountPerCycle = 10,
+        rechargingCycleDurationMS = 3600000 },
+}
+
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+local char = ns.db.professions.chars["Tester-TestRealm"]
+check(char ~= nil, "profession snapshot stored for the current character")
+check(char and #char.professions == 1, "gathering professions are skipped", char and #char.professions)
+check(char and char.professions[1].name == "Alchemy", "profession name recorded")
+check(char and char.professions[1].rechargeCycleSeconds == 3600, "recharge cycle converted to seconds")
+
+local rows = ns.ProfessionTracker:GetReport()
+check(#rows == 1, "one row per alt and profession", #rows)
+check(rows[1].percent == 50, "percentage computed", rows[1] and rows[1].percent)
+check(rows[1].capped == false, "half full is not capped")
+check(rows[1].secondsToFull == 180000, "time to cap computed", rows[1] and rows[1].secondsToFull)
+
+-- Concentration keeps regenerating while the alt is offline.
+Wow.now = Wow.now + 3 * 3600
+rows = ns.ProfessionTracker:GetReport()
+check(rows[1].current == 530, "concentration projected forward", rows[1] and rows[1].current)
+
+-- Hitting the cap must be visible, and stops the countdown.
+Wow.currencies[1].quantity = 995
+Wow.fire("CURRENCY_DISPLAY_UPDATE")
+rows = ns.ProfessionTracker:GetReport()
+check(rows[1].current == 995, "rescan captures the new quantity", rows[1] and rows[1].current)
+Wow.now = Wow.now + 3600
+rows = ns.ProfessionTracker:GetReport()
+check(rows[1].capped == true, "reaching the cap is flagged", rows[1] and rows[1].current)
+check(rows[1].secondsToFull == nil, "no countdown once capped")
+
+-- Secret concentration is dropped instead of being formatted.
+local ns = freshLoad()
+Wow.professions = {
+    { skillLineID = 171, professionID = 171, name = "Alchemy", skill = 100, maxSkill = 100, currencyID = 1 },
+}
+Wow.currencies = { [1] = { quantity = "secret", maxQuantity = 1000 } }
+local originalIsSecret = _G.issecretvalue
+_G.issecretvalue = function(value)
+    return value == "secret"
+end
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(#ns.db.professions.chars["Tester-TestRealm"].professions == 0, "secret concentration is dropped")
+_G.issecretvalue = originalIsSecret
+Wow.currencies = {}
+
+-- Ordering is by concentration, highest first.
+local ns = freshLoad()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.professions = { chars = {
+    ["A-Realm"] = { name = "A", class = "HUNTER", lastSeen = Wow.now,
+        professions = { { name = "Alchemy", current = 900, max = 1000, capturedAt = Wow.now,
+            rechargeAmount = 0, rechargeCycleSeconds = 0 } } },
+    ["B-Realm"] = { name = "B", class = "WARRIOR", lastSeen = Wow.now,
+        professions = { { name = "Blacksmithing", current = 500, max = 1000, capturedAt = Wow.now,
+            rechargeAmount = 0, rechargeCycleSeconds = 0 } } },
+} }
+
+rows = ns.ProfessionTracker:GetReport()
+check(#rows == 2, "every alt with concentration is listed", #rows)
+check(rows[1].name == "A" and rows[2].name == "B", "highest concentration sorts first")
+
+-- Window rendering for the professions view.
+ns.db.professions = { chars = {
+    ["A-Realm"] = { name = "A", class = "HUNTER", lastSeen = Wow.now,
+        professions = { { name = "Alchemy", current = 1000, max = 1000, capturedAt = Wow.now,
+            rechargeAmount = 0, rechargeCycleSeconds = 0 } } },
+} }
+
+local built, buildError = pcall(function()
+    ns.ProfessionWindow:Show()
+end)
+check(built, "profession window builds and refreshes", buildError)
+check(ns.ProfessionWindow:IsShown(), "profession window reports itself shown")
+
+local rendered = {}
+for _, fontString in ipairs(Wow.fontStrings) do
+    rendered[#rendered + 1] = fontString.text or ""
+end
+local renderedText = table.concat(rendered, " ")
+check(renderedText:find("Alchemy"), "profession name is rendered")
+check(renderedText:find("full"), "capped badge is rendered")
+check(renderedText:find("100%%"), "percentage is rendered")
+
+-- Profession rows beyond the cap are counted in the footer.
+ns.db.professions = { chars = {} }
+for index = 1, 16 do
+    ns.db.professions.chars[("Alt%d-Realm"):format(index)] = {
+        name = ("Alt%d"):format(index), class = "HUNTER", lastSeen = Wow.now,
+        professions = { { name = "Alchemy", current = 1000 - index, max = 1000,
+            capturedAt = Wow.now, rechargeAmount = 0, rechargeCycleSeconds = 0 } },
+    }
+end
+ns.ProfessionWindow:Refresh()
+check(#ns.ProfessionWindow.rows == 14, "profession window caps the rows it draws",
+    #ns.ProfessionWindow.rows)
+
+local cappedProfessions = {}
+for _, fontString in ipairs(Wow.fontStrings) do
+    cappedProfessions[#cappedProfessions + 1] = fontString.text or ""
+end
+check(table.concat(cappedProfessions, " "):find("2 more"),
+    "profession window reports the hidden rows")
+
+check(ns:GetCommands().profs ~= nil, "profs command registered while the feature is on")
+ns:SetFeatureEnabled("profession-tracker", false)
+check(ns:GetCommands().profs == nil, "profs command removed when the feature is off")
+check(not ns.ProfessionWindow:IsShown(), "disabling the feature hides the window")
 
 --------------------------------------------------------------------------
 -- Util

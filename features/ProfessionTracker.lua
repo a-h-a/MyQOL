@@ -1,0 +1,246 @@
+-- features/ProfessionTracker.lua - concentration across alts and professions.
+--
+-- Concentration is a per-character currency, so like the vault it can only be
+-- learned while that character is logged in. Unlike weekly progress it keeps
+-- regenerating, so a stored quantity is projected forward from the recharge
+-- cycle until it reaches the cap.
+
+local addonName, ns = ...
+
+local Util = ns.Util
+
+local FEATURE = "profession-tracker"
+
+local Tracker = {}
+ns.ProfessionTracker = Tracker
+
+--------------------------------------------------------------------------
+-- Saved data
+--------------------------------------------------------------------------
+
+local function GetDB()
+    local db = ns.db
+    if not db then
+        return nil
+    end
+
+    db.professions = db.professions or {}
+    db.professions.chars = db.professions.chars or {}
+    return db.professions
+end
+
+local function GetProfessionLines()
+    local getLines = C_TradeSkillUI and C_TradeSkillUI.GetAllProfessionTradeSkillLines
+    if type(getLines) ~= "function" then
+        return {}
+    end
+
+    local ok, lines = pcall(getLines)
+    if not ok or type(lines) ~= "table" then
+        return {}
+    end
+    return lines
+end
+
+local function ReadProfession(skillLineID)
+    local getInfo = C_TradeSkillUI.GetProfessionInfoBySkillLineID
+    local ok, info = pcall(getInfo, skillLineID)
+    if not ok or type(info) ~= "table" or not info.professionID then
+        return nil
+    end
+
+    local profession = {
+        professionID = info.professionID,
+        name = info.professionName or tostring(info.professionID),
+        skill = info.skillLevel or 0,
+        maxSkill = info.maxSkillLevel or 0,
+    }
+
+    -- Gathering professions have no concentration currency; they are kept out
+    -- of the snapshot entirely because the view is about concentration.
+    local getCurrency = C_TradeSkillUI.GetConcentrationCurrencyID
+    local currencyID = getCurrency and select(2, pcall(getCurrency, info.professionID)) or nil
+    if type(currencyID) ~= "number" or currencyID == 0 then
+        return nil
+    end
+
+    local currency = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo
+        and select(2, pcall(C_CurrencyInfo.GetCurrencyInfo, currencyID)) or nil
+    if type(currency) ~= "table" then
+        return nil
+    end
+
+    local current = Util.SafeValue(currency.quantity)
+    local max = Util.SafeValue(currency.maxQuantity)
+    if type(current) ~= "number" or type(max) ~= "number" or max <= 0 then
+        return nil
+    end
+
+    profession.currencyID = currencyID
+    profession.current = current
+    profession.max = max
+    profession.rechargeAmount = Util.SafeValue(currency.rechargingAmountPerCycle) or 0
+    profession.rechargeCycleSeconds = math.floor((Util.SafeValue(currency.rechargingCycleDurationMS) or 0) / 1000)
+    profession.capturedAt = time()
+
+    return profession
+end
+
+--------------------------------------------------------------------------
+-- Snapshot of the current character
+--------------------------------------------------------------------------
+
+function Tracker:Scan()
+    local db = GetDB()
+    if not db then
+        return nil
+    end
+
+    local name, realm = UnitName("player"), GetRealmName()
+    if not name then
+        return nil
+    end
+
+    local char = {
+        name = name,
+        realm = realm or "",
+        class = select(2, UnitClass("player")),
+        lastSeen = time(),
+        professions = {},
+    }
+
+    for _, skillLineID in ipairs(GetProfessionLines()) do
+        local profession = ReadProfession(skillLineID)
+        if profession then
+            char.professions[#char.professions + 1] = profession
+        end
+    end
+
+    db.chars[name .. "-" .. char.realm] = char
+    ns:Debug(("profession snapshot for %s (%d with concentration)"):format(name, #char.professions))
+    return char
+end
+
+--------------------------------------------------------------------------
+-- Projection and report (pure, so the harness can test it)
+--------------------------------------------------------------------------
+
+-- Concentration regenerates one `rechargeAmount` per cycle, so the stored
+-- quantity stays usable days later instead of reporting a stale number.
+function Tracker:Project(profession, now)
+    local current = profession.current or 0
+    local max = profession.max or 0
+    local amount = profession.rechargeAmount or 0
+    local cycle = profession.rechargeCycleSeconds or 0
+
+    if amount <= 0 or cycle <= 0 or current >= max then
+        return current
+    end
+
+    local capturedAt = profession.capturedAt or now
+    local cycles = math.floor(math.max(0, now - capturedAt) / cycle)
+    return math.min(max, current + cycles * amount)
+end
+
+local function SecondsToFull(profession, current)
+    local missing = (profession.max or 0) - current
+    local amount = profession.rechargeAmount or 0
+    local cycle = profession.rechargeCycleSeconds or 0
+
+    if missing <= 0 or amount <= 0 or cycle <= 0 then
+        return nil
+    end
+
+    return math.ceil(missing / amount) * cycle
+end
+
+local function BuildRows()
+    local db = ns.db and ns.db.professions
+    local rows = {}
+    if not db or not db.chars then
+        return rows
+    end
+
+    local now = time()
+    for key, char in pairs(db.chars) do
+        for _, profession in ipairs(char.professions or {}) do
+            local current = Tracker:Project(profession, now)
+            local max = profession.max or 0
+            if max > 0 then
+                rows[#rows + 1] = {
+                    key = key,
+                    name = char.name,
+                    realm = char.realm or "",
+                    class = char.class,
+                    lastSeen = char.lastSeen or 0,
+                    profession = profession.name,
+                    current = current,
+                    max = max,
+                    percent = math.floor((current / max) * 100 + 0.5),
+                    capped = current >= max,
+                    secondsToFull = SecondsToFull(profession, current),
+                }
+            end
+        end
+    end
+
+    -- Highest concentration first: a capped alt is what needs a login.
+    table.sort(rows, function(a, b)
+        if a.percent ~= b.percent then
+            return a.percent > b.percent
+        end
+        if a.name ~= b.name then
+            return a.name < b.name
+        end
+        return a.profession < b.profession
+    end)
+
+    return rows
+end
+
+function Tracker:GetReport()
+    return BuildRows()
+end
+
+--------------------------------------------------------------------------
+-- Feature registration
+--------------------------------------------------------------------------
+
+local function Refresh()
+    if ns.ProfessionWindow and ns.ProfessionWindow:IsShown() then
+        ns.ProfessionWindow:Refresh()
+    end
+end
+
+ns:NewFeature({
+    name = FEATURE,
+    title = "Profession concentration",
+    description = "Concentration per alt and profession, projected to the current time",
+    defaultEnabled = true,
+    OnEnable = function(self)
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, function()
+            Tracker:Scan()
+            Refresh()
+        end)
+        ns:RegisterEvent("SKILL_LINES_CHANGED", self, function()
+            Tracker:Scan()
+            Refresh()
+        end)
+        ns:RegisterEvent("CURRENCY_DISPLAY_UPDATE", self, function()
+            Tracker:Scan()
+            Refresh()
+        end)
+        ns:RegisterCommand("profs", "Concentration across alts", function()
+            ns.ProfessionWindow:Toggle()
+        end)
+
+        Tracker:Scan()
+    end,
+    OnDisable = function(self)
+        ns:UnregisterAllEvents(self)
+        ns:UnregisterCommand("profs")
+        if ns.ProfessionWindow then
+            ns.ProfessionWindow:Hide()
+        end
+    end,
+})

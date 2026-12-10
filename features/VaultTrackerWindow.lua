@@ -12,6 +12,7 @@ local FRAME_NAME = "MyQolVaultFrame"
 local WIDTH = 360
 local ROW_HEIGHT = 34
 local PADDING = 12
+local MAX_ROWS = 14
 
 local function ClassColor(class)
     local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
@@ -136,7 +137,9 @@ function Window:Refresh()
     local report = ns.VaultTracker:GetReport()
 
     local index = 0
-    for _, row in ipairs(report) do
+    local shown = math.min(#report, MAX_ROWS)
+    for position = 1, shown do
+        local row = report[position]
         index = index + 1
         local widget = self.rows[index]
         if not widget then
@@ -169,11 +172,17 @@ function Window:Refresh()
         frame.Empty:SetText("")
     end
 
-    frame.Footer:SetText(report.stale > 0
-        and ("|cff888888%d alt(s) not seen since the reset|r"):format(report.stale)
-        or "")
+    local hidden = #report - shown
+    local footer = {}
+    if hidden > 0 then
+        footer[#footer + 1] = ("%d more"):format(hidden)
+    end
+    if report.stale > 0 then
+        footer[#footer + 1] = ("%d alt(s) not seen since the reset"):format(report.stale)
+    end
+    frame.Footer:SetText(#footer > 0 and ("|cff888888" .. table.concat(footer, " - ") .. "|r") or "")
 
-    local footerHeight = report.stale > 0 and 18 or 0
+    local footerHeight = #footer > 0 and 18 or 0
     frame:SetHeight(44 + index * ROW_HEIGHT + footerHeight + PADDING)
 end
 

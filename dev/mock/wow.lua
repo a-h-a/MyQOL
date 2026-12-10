@@ -20,6 +20,8 @@ local Wow = {
         hasRewards = false,
         currentPeriod = true,
     },
+    professions = {},
+    currencies = {},
 }
 
 local FontStringMethods = {}
@@ -255,6 +257,52 @@ function Wow.install()
     _G.C_DateAndTime = {
         GetSecondsUntilWeeklyReset = function()
             return Wow.secondsUntilReset
+        end,
+    }
+
+    _G.C_TradeSkillUI = {
+        GetAllProfessionTradeSkillLines = function()
+            local lines = {}
+            for _, profession in ipairs(Wow.professions) do
+                lines[#lines + 1] = profession.skillLineID
+            end
+            return lines
+        end,
+        GetProfessionInfoBySkillLineID = function(skillLineID)
+            for _, profession in ipairs(Wow.professions) do
+                if profession.skillLineID == skillLineID then
+                    return {
+                        professionID = profession.professionID,
+                        professionName = profession.name,
+                        skillLevel = profession.skill,
+                        maxSkillLevel = profession.maxSkill,
+                    }
+                end
+            end
+        end,
+        GetConcentrationCurrencyID = function(professionID)
+            for _, profession in ipairs(Wow.professions) do
+                if profession.professionID == professionID then
+                    return profession.currencyID or 0
+                end
+            end
+            return 0
+        end,
+    }
+
+    _G.C_CurrencyInfo = {
+        GetCurrencyInfo = function(currencyID)
+            local currency = Wow.currencies[currencyID]
+            if not currency then
+                return nil
+            end
+            return {
+                currencyID = currencyID,
+                quantity = currency.quantity or 0,
+                maxQuantity = currency.maxQuantity or 0,
+                rechargingAmountPerCycle = currency.rechargingAmountPerCycle or 0,
+                rechargingCycleDurationMS = currency.rechargingCycleDurationMS or 0,
+            }
         end,
     }
 

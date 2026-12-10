@@ -11,3 +11,5 @@ Core.lua
 Commands.lua
 features/VaultTrackerWindow.lua
 features/VaultTracker.lua
+features/ProfessionTrackerWindow.lua
+features/ProfessionTracker.lua

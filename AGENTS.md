@@ -60,7 +60,7 @@ never add them to it.
 ## Build and verify
 
 ```sh
-dev/check.sh          # luac -p on shipped files + offline suite (94 checks)
+dev/check.sh          # luac -p on shipped files + offline suite (121 checks)
 ```
 
 `dev/check.sh` uses the locally built Lua 5.1 interpreter in

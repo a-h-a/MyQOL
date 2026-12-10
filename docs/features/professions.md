@@ -1,0 +1,114 @@
+# Feature: Profession concentration
+
+Goal: see, without logging into each alt, how much concentration its crafting
+professions have — and which are sitting at the cap.
+
+The original intent also included "did I do the weekly profession quests". That
+part is not built, for a concrete API reason documented below.
+
+## What the client gives us
+
+Concentration is a **currency** attached to a profession:
+
+```lua
+local lines = C_TradeSkillUI.GetAllProfessionTradeSkillLines()   -- skillLineIDs
+local info  = C_TradeSkillUI.GetProfessionInfoBySkillLineID(id)  -- Prof
+local cid   = C_TradeSkillUI.GetConcentrationCurrencyID(info.professionID)
+local money = C_CurrencyInfo.GetCurrencyInfo(cid)
+-- quantity, maxQuantity, rechargingAmountPerCycle, rechargingCycleDurationMS
+```
+
+Gathering professions return `0` for the concentration currency, so they never
+appear in the view — which is correct, they have none.
+
+Weekly profession quests and knowledge points are **not** reachable this way:
+
+- quests carry no profession association (`QuestInfo` has `frequency`, but you
+  still need candidate IDs), and `C_QuestLog.IsQuestFlaggedCompleted(id)` only
+  answers for IDs you already know;
+- there is no knowledge API at all — the knowledge trackers ship hardcoded
+  per-profession currency tables, which change every expansion.
+
+Since the concentration cap is the trigger for a manual check anyway, shipping a
+table that rots was judged worse than the missing signal. If knowledge is wanted
+later, add a `knowledge = { currencyID }` table per profession and read
+`quantityEarnedThisWeek` / `maxWeeklyQuantity`; the snapshot shape already has a
+place for it.
+
+## Data model
+
+```lua
+MyQolDB.professions = {
+    window = { point = "CENTER", relativePoint = "CENTER", x = 0, y = 0 },
+    chars = {
+        ["Name-Realm"] = {
+            name = "Name", realm = "Realm", class = "HUNTER",
+            lastSeen = 1717912345,
+            professions = {
+                {
+                    professionID = 171, name = "Alchemy", skill = 100, maxSkill = 100,
+                    currencyID = 3167,
+                    current = 500, max = 1000,     -- as captured
+                    rechargeAmount = 10,           -- per cycle
+                    rechargeCycleSeconds = 3600,
+                    capturedAt = 1717912345,       -- when the numbers were read
+                },
+            },
+        },
+    },
+}
+```
+
+## Projection
+
+Concentration regenerates while offline, so showing the captured number would be
+wrong hours later. The view projects forward:
+
+```
+current + floor((now - capturedAt) / cycle) * amount, capped at max
+```
+
+`secondsToFull` is the remaining cycles times the cycle length, and is `nil` once
+capped. This is an estimate from the client's own recharge fields — it assumes
+the recharge is steady with no fractional carry-over, which the offline suite
+pins down but only the client can confirm.
+
+## Display
+
+`/myqol profs` toggles a movable frame, one row per alt **and** profession,
+ordered by concentration percentage descending, so capped alts are on top:
+
+```
+Professions
+Name  Alchemy                  full
+1000/1000  (100%)
+Alt2  Blacksmithing            2d 2h
+500/1000  (50%)
+```
+
+At most 14 rows are drawn; the rest are counted in the footer. Twelve alts with
+two professions each would otherwise be taller than a 1080p screen.
+
+Captured secrets are dropped rather than formatted; a profession with secret
+data simply does not appear.
+
+## Verification
+
+Offline (`dev/check.sh`) covers snapshot mapping, gathering-profession skipping,
+percentage and time-to-cap maths, projection over elapsed time, capping, secret
+degradation, ordering, command lifecycle, and a window build+refresh.
+
+Still needs a client:
+
+1. `/reload`, `/myqol profs` — one row per crafting profession per alt, gathering
+   professions absent.
+2. Compare a row against the concentration shown in Blizzard's profession UI.
+3. Spend concentration on something, confirm the row updates without a reload
+   (`CURRENCY_DISPLAY_UPDATE` triggers a rescan).
+4. Log out for an hour, come back and check the projected number against the
+   profession UI; if it drifts, the recharge assumption is wrong and only the
+   captured value should be trusted.
+5. Log into a second alt with a different profession pair and confirm both are
+   listed and ordered by fill.
+
+`/dump MyQolDB.professions` shows the captured snapshots.

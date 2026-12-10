@@ -150,8 +150,8 @@ needed:
    TOC.
 3. `dev/run.lua`: loads the real addon files in TOC order against
    `dev/mock/wow.lua`, drives login, features, commands, dispatch, migration,
-   vault scanning/reporting, a window build+refresh, and the Util helpers.
-   94 checks today.
+   vault and profession scanning/reporting, concentration projection, window
+   build+refresh for both windows, and the Util helpers. 121 checks today.
 
 The mock only implements what the addon touches; a missing global fails loudly,
 which is how the suite catches accidental new API dependencies. UI layout,
@@ -191,13 +191,42 @@ original addon large.
 
 Full design and in-game checklist: `docs/features/great-vault.md`.
 
-## 12. Open decisions
+## 12. Feature two: Profession concentration
+
+Same shape as the vault (per-character data, no alt query), with one new twist:
+concentration regenerates, so a stored number is out of date the moment it is
+written. The snapshot therefore stores the recharge cycle and capture time, and
+the view projects forward:
+
+```
+current + floor((now - capturedAt) / cycleSeconds) * amountPerCycle
+```
+
+Two deliberate exclusions:
+
+- **No weekly quest or knowledge signal.** Quests have no profession
+  association and there is no knowledge API; both need hardcoded per-expansion
+  tables. The concentration cap is the trigger for a manual check, so a table
+  that rots was not worth it. The snapshot shape leaves room for a `knowledge`
+  block if that changes.
+- **Gathering professions are skipped**, because they have no concentration
+  currency. A row that cannot show a number is noise.
+
+The window is a second copy of the movable-panel pattern (~50 lines: backdrop,
+title, close button, drag with saved position, row pool). That duplication is
+accepted for now; a third window is the trigger to extract a shared panel helper,
+not before.
+
+Full design and in-game checklist: `docs/features/professions.md`.
+
+## 13. Open decisions
 
 - **Settings UI timing.** Build it with the first configurable feature. The vault
   tracker needs none (one window, one command), so the Settings API stays unused
   for now.
-- **Per-character overrides.** Still account-wide. The vault feature stores per
-  character data but its enable/disable state is shared, which is correct for a
-  tracker.
+- **Per-character overrides.** Still account-wide. Both trackers store per
+  character data but their enable/disable state is shared, which is correct for
+  a tracker.
+- **Shared panel helper.** Deferred until a third window exists (see section 12).
 - **Interface version policy.** Stay on the installed client's value; revisit on
   each patch, checking `wow-ui-source/version.txt`.
