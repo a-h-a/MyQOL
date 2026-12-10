@@ -151,7 +151,7 @@ needed:
 3. `dev/run.lua`: loads the real addon files in TOC order against
    `dev/mock/wow.lua`, drives login, features, commands, dispatch, migration,
    vault and profession scanning/reporting, concentration projection, window
-   build+refresh for both windows, and the Util helpers. 121 checks today.
+   build+refresh for both windows, and the Util helpers.
 
 The mock only implements what the addon touches; a missing global fails loudly,
 which is how the suite catches accidental new API dependencies. UI layout,
@@ -211,10 +211,13 @@ Two deliberate exclusions:
   block if that changes.
 - **Gathering professions are skipped**, because they have no concentration
   currency. A row that cannot show a number is noise.
-- **Enumeration is per character.** `GetAllProfessionTradeSkillLines()` is
-  game-wide and produced ten rows for a two-profession character; the snapshot
-  uses `GetProfessions()` + `GetProfessionInfo()` instead, and a v2 migration
-  clears the snapshots the wrong enumeration had already written.
+- **Enumeration is per character, with fallbacks.** `GetAllProfessionTradeSkillLines()`
+  is game-wide and produced ten rows for a two-profession character; the
+  snapshot prefers `GetProfessions()` + `GetProfessionInfo()`, and a v2 migration
+  clears the snapshots the wrong enumeration had already written. Because 12.x
+  can hide the slot data behind secret values, two further sources follow it
+  (current-expansion variants with `skillLevel > 0`, then the newest variant per
+  profession), and `/myqol profs debug` dumps which one answered.
 
 The window is a second copy of the movable-panel pattern (~50 lines: backdrop,
 title, close button, drag with saved position, row pool). That duplication is

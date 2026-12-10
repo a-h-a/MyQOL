@@ -23,6 +23,8 @@ local Wow = {
     professions = {},            -- the character's own professions (with skillIndex)
     allProfessionVariants = {},  -- one entry per expansion variant in the game
     currencies = {},
+    expansionLevel = 11,
+    expansionNames = { [11] = "Midnight" },
 }
 
 local FontStringMethods = {}
@@ -287,14 +289,24 @@ function Wow.install()
             end
         end,
         GetConcentrationCurrencyID = function(professionID)
-            for _, profession in ipairs(Wow.professions) do
-                if profession.professionID == professionID then
-                    return profession.currencyID or 0
+            for _, group in ipairs({ Wow.professions, Wow.allProfessionVariants }) do
+                for _, profession in ipairs(group) do
+                    if profession.professionID == professionID then
+                        return profession.currencyID or 0
+                    end
                 end
             end
             return 0
         end,
     }
+
+    _G.GetExpansionLevel = function()
+        return Wow.expansionLevel
+    end
+
+    _G.GetExpansionName = function(level)
+        return Wow.expansionNames[level] or ""
+    end
 
     -- name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
     _G.GetProfessions = function()

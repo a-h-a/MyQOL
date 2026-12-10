@@ -19,12 +19,32 @@ local money = C_CurrencyInfo.GetCurrencyInfo(cid)
 -- quantity, maxQuantity, rechargingAmountPerCycle, rechargingCycleDurationMS
 ```
 
-**Do not enumerate with `C_TradeSkillUI.GetAllProfessionTradeSkillLines()`.** It
-returns every profession variant in the game — Dragon Isles Alchemy, Khaz Algar
-Alchemy, Midnight Alchemy — so a character with two professions produced ten
-rows, most of them showing a capped 1000/1000 currency from an old expansion.
+**Do not enumerate with `C_TradeSkillUI.GetAllProfessionTradeSkillLines()` alone.**
+It returns every profession variant in the game — Dragon Isles Alchemy, Khaz
+Algar Alchemy, Midnight Alchemy — so a character with two professions produced
+ten rows, most of them showing a capped 1000/1000 currency from an old expansion.
+
 `GetProfessions()` + `GetProfessionInfo(index)` return only what this character
-has; it is what Blizzard's own Midnight profession frame uses.
+has; it is what Blizzard's own Midnight profession frame uses. But 12.x marks an
+increasing amount of client data **secret**, and a secret `skillLine` cannot be
+handed back to `C_TradeSkillUI.GetProfessionInfoBySkillLineID` from addon code:
+the call fails and the snapshot comes out empty. So the scan reads three sources
+in order and keeps the first that yields professions:
+
+| Order | Source | Scope |
+| --- | --- | --- |
+| 1 | `GetProfessions()` → `GetProfessionInfo()` | the character's own slots, all expansions' variants resolved by the client |
+| 2 | `GetAllProfessionTradeSkillLines()`, kept where `info.expansionName == GetExpansionName(GetExpansionLevel())` and `info.skillLevel > 0` | the character's professions in the current expansion only |
+| 3 | the same list, one variant per profession, highest skill line ID | last resort when the expansion name is unreadable |
+
+`skillLevel > 0` is what removes variants the character never trained. When no
+source yields anything, the snapshot an alt already recorded is kept instead of
+being blanked.
+
+`/myqol profs debug` prints the whole chain (slot values, `GetProfessionInfo`
+returns, `GetProfessionInfoBySkillLineID` result, concentration currency and
+its quantity, the trained-variant list, and which source produced the last
+snapshot) without tripping over secret values. Use it when the window is empty.
 
 `ProfessionInfo.professionName` carries the expansion prefix ("Midnight
 Alchemy"); the snapshot strips it using the `expansionName` field that comes back
@@ -114,19 +134,22 @@ data simply does not appear.
 
 Offline (`dev/check.sh`) covers snapshot mapping, gathering-profession skipping,
 percentage and time-to-cap maths, projection over elapsed time, capping, secret
-degradation, ordering, command lifecycle, and a window build+refresh.
+degradation, both fallback sources, keeping the previous snapshot, ordering,
+command lifecycle, and a window build+refresh.
 
 Still needs a client:
 
 1. `/reload`, `/myqol profs` — one row per crafting profession per alt, gathering
    professions absent.
-2. Compare a row against the concentration shown in Blizzard's profession UI.
-3. Spend concentration on something, confirm the row updates without a reload
+2. If it is empty, `/myqol profs debug` says which source failed; the last line
+   names the source the snapshot came from.
+3. Compare a row against the concentration shown in Blizzard's profession UI.
+4. Spend concentration on something, confirm the row updates without a reload
    (`CURRENCY_DISPLAY_UPDATE` triggers a rescan).
-4. Log out for an hour, come back and check the projected number against the
+5. Log out for an hour, come back and check the projected number against the
    profession UI; if it drifts, the recharge assumption is wrong and only the
    captured value should be trusted.
-5. Log into a second alt with a different profession pair and confirm both are
+6. Log into a second alt with a different profession pair and confirm both are
    listed and ordered by fill.
 
 `/dump MyQolDB.professions` shows the captured snapshots.

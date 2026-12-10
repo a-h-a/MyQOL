@@ -419,30 +419,47 @@ check(toggled and not ns.VaultWindow:IsShown(), "toggle hides the window", toggl
 -- Profession concentration
 --------------------------------------------------------------------------
 
+-- Fixtures for the concentration cases: a character with two crafting
+-- professions and a gathering one, plus a game-wide list that also holds the
+-- older expansion variants it trained, one it never trained at all, and a
+-- Midnight profession it does not have.
+local function professionFixtures()
+    Wow.now = 1700000000
+    Wow.expansionLevel = 11
+    Wow.expansionNames = { [11] = "Midnight" }
+    Wow.professions = {
+        { skillIndex = 1, skillLineID = 3030, professionID = 3030, name = "Midnight Alchemy",
+            expansion = "Midnight", skill = 45, maxSkill = 100, currencyID = 1 },
+        { skillIndex = 2, skillLineID = 3031, professionID = 3031, name = "Midnight Inscription",
+            expansion = "Midnight", skill = 30, maxSkill = 100, currencyID = 2 },
+        { skillIndex = 3, skillLineID = 3032, professionID = 3032, name = "Midnight Herbalism",
+            expansion = "Midnight", skill = 60, maxSkill = 100, currencyID = 0 },
+    }
+    Wow.allProfessionVariants = {
+        { skillLineID = 171, professionID = 171, name = "Dragon Isles Alchemy",
+            expansion = "Dragon Isles", skill = 100, maxSkill = 100, currencyID = 3 },
+        { skillLineID = 2501, professionID = 2501, name = "Khaz Algar Alchemy",
+            expansion = "Khaz Algar", skill = 0, maxSkill = 100, currencyID = 4 },
+        { skillLineID = 3030, professionID = 3030, name = "Midnight Alchemy",
+            expansion = "Midnight", skill = 45, maxSkill = 100, currencyID = 1 },
+        { skillLineID = 3031, professionID = 3031, name = "Midnight Inscription",
+            expansion = "Midnight", skill = 30, maxSkill = 100, currencyID = 2 },
+        { skillLineID = 3033, professionID = 3033, name = "Midnight Blacksmithing",
+            expansion = "Midnight", skill = 0, maxSkill = 100, currencyID = 5 },
+    }
+    Wow.currencies = {
+        [1] = { quantity = 785, maxQuantity = 1000, rechargingAmountPerCycle = 10,
+            rechargingCycleDurationMS = 3600000 },
+        [2] = { quantity = 743, maxQuantity = 1000, rechargingAmountPerCycle = 10,
+            rechargingCycleDurationMS = 3600000 },
+        [3] = { quantity = 1000, maxQuantity = 1000 },
+        [4] = { quantity = 0, maxQuantity = 1000 },
+        [5] = { quantity = 0, maxQuantity = 1000 },
+    }
+end
+
 local ns = freshLoad()
-Wow.now = 1700000000
-Wow.professions = {
-    { skillIndex = 1, skillLineID = 171, professionID = 171, name = "Midnight Alchemy",
-        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 1 },
-    { skillIndex = 2, skillLineID = 773, professionID = 773, name = "Midnight Inscription",
-        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 2 },
-    { skillIndex = 3, skillLineID = 182, professionID = 182, name = "Midnight Herbalism",
-        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 0 },
-}
--- The game-wide list holds one entry per expansion; a character with two
--- professions must not grow rows from these.
-Wow.allProfessionVariants = {
-    { skillLineID = 171, professionID = 171, name = "Dragon Isles Alchemy", currencyID = 3 },
-    { skillLineID = 171, professionID = 171, name = "Khaz Algar Alchemy", currencyID = 3 },
-    { skillLineID = 171, professionID = 171, name = "Midnight Alchemy", currencyID = 3 },
-}
-Wow.currencies = {
-    [1] = { quantity = 785, maxQuantity = 1000, rechargingAmountPerCycle = 10,
-        rechargingCycleDurationMS = 3600000 },
-    [2] = { quantity = 743, maxQuantity = 1000, rechargingAmountPerCycle = 10,
-        rechargingCycleDurationMS = 3600000 },
-    [3] = { quantity = 1000, maxQuantity = 1000 },
-}
+professionFixtures()
 
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
@@ -498,6 +515,90 @@ Wow.fire("PLAYER_LOGIN")
 check(#ns.db.professions.chars["Tester-TestRealm"].professions == 0, "secret concentration is dropped")
 _G.issecretvalue = originalIsSecret
 Wow.currencies = {}
+
+-- A character with only gathering professions records an empty snapshot: the
+-- client answered, there is simply nothing with concentration to store.
+local ns = freshLoad()
+professionFixtures()
+Wow.professions = {
+    { skillIndex = 1, skillLineID = 3032, professionID = 3032, name = "Midnight Herbalism",
+        expansion = "Midnight", skill = 60, maxSkill = 100, currencyID = 0 },
+}
+Wow.allProfessionVariants = {
+    { skillLineID = 3032, professionID = 3032, name = "Midnight Herbalism",
+        expansion = "Midnight", skill = 60, maxSkill = 100, currencyID = 0 },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+local gatherer = ns.db.professions.chars["Tester-TestRealm"]
+check(gatherer ~= nil and #gatherer.professions == 0,
+    "a gathering-only character records no concentration")
+
+-- 12.x hands secret values to addon code for some client data. When the slot
+-- lookup returns a secret skill line it cannot be passed on, so the
+-- expansion-filtered list has to carry the snapshot.
+local ns = freshLoad()
+professionFixtures()
+local realGetProfessionInfo = _G.GetProfessionInfo
+_G.GetProfessionInfo = function(skillIndex)
+    local name, _, rank, maxRank, numSpells, spellOffset = realGetProfessionInfo(skillIndex)
+    return name, nil, rank, maxRank, numSpells, spellOffset, "secret"
+end
+local originalIsSecret = _G.issecretvalue
+_G.issecretvalue = function(value)
+    return value == "secret"
+end
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+local fallback = ns.db.professions.chars["Tester-TestRealm"] or { professions = {} }
+check(#fallback.professions == 2, "a secret skill line falls back to the expansion list",
+    #fallback.professions)
+check(ns.ProfessionTracker.lastStrategy == "current expansion",
+    "the snapshot reports which source it used", ns.ProfessionTracker.lastStrategy)
+_G.issecretvalue = originalIsSecret
+_G.GetProfessionInfo = realGetProfessionInfo
+
+-- Without slot data and without an expansion name, the newest variant of each
+-- profession is the best guess left.
+local ns = freshLoad()
+professionFixtures()
+Wow.expansionNames = {}
+_G.GetProfessionInfo = nil
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+local newest = ns.db.professions.chars["Tester-TestRealm"] or { professions = {} }
+check(#newest.professions == 2, "newest-variant fallback keeps one line per profession",
+    #newest.professions)
+check(newest.professions[1] and newest.professions[1].current == 785,
+    "newest-variant fallback picks the current expansion", newest.professions[1]
+        and newest.professions[1].current)
+check(ns.ProfessionTracker.lastStrategy == "newest variant", "newest-variant source reported",
+    ns.ProfessionTracker.lastStrategy)
+_G.GetProfessionInfo = realGetProfessionInfo
+
+-- A failed read must not wipe a snapshot an alt already recorded, and the
+-- diagnostic command must survive a client that answers nothing.
+local ns = freshLoad()
+Wow.professions = {}
+Wow.allProfessionVariants = {}
+Wow.currencies = {}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.professions.chars["Tester-TestRealm"].professions = {
+    { name = "Alchemy", current = 900, max = 1000, capturedAt = Wow.now,
+        rechargeAmount = 0, rechargeCycleSeconds = 0 },
+}
+Wow.fire("CURRENCY_DISPLAY_UPDATE")
+local kept = ns.db.professions.chars["Tester-TestRealm"]
+check(#kept.professions == 1, "a failed read keeps the previous snapshot", #kept.professions)
+ns.HandleCommand("profs debug")
+local diagnostics = false
+for _, message in ipairs(Wow.messages) do
+    if message:find("concentration diagnostics", 1, true) then
+        diagnostics = true
+    end
+end
+check(diagnostics, "profs debug prints diagnostics")
 
 -- Ordering is by concentration, highest first.
 local ns = freshLoad()

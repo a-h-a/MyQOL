@@ -29,25 +29,86 @@ local function GetDB()
     return db.professions
 end
 
--- Returns the skill lines this character actually has. Do NOT use
--- C_TradeSkillUI.GetAllProfessionTradeSkillLines here: that is every profession
+--------------------------------------------------------------------------
+-- Which skill lines belong to this character
+--
+-- C_TradeSkillUI.GetProfessionInfoBySkillLineID answers for every profession
 -- variant in the game (Dragon Isles Alchemy, Khaz Algar Alchemy, Midnight
--- Alchemy, ...), which listed ten professions on a character with two.
-local function GetProfessionLines()
+-- Alchemy, ...), so a list built straight from
+-- C_TradeSkillUI.GetAllProfessionTradeSkillLines() shows every expansion on a
+-- character with two professions. Two independent sources narrow it down, and
+-- either one can be unreadable to addon code (12.x hands back secret values
+-- for some client data), so Scan() tries them in turn and keeps the first
+-- source that yields professions.
+--------------------------------------------------------------------------
+
+-- Reads one member of an API table. Indexing such a table can raise when the
+-- client hands back secret values, so no field access happens unguarded.
+local function Field(info, key)
+    if Util.IsSecret(info) or type(info) ~= "table" then
+        return nil
+    end
+
+    local ok, value = pcall(function()
+        return info[key]
+    end)
+    if not ok then
+        return nil
+    end
+
+    return (Util.SafeValue(value))
+end
+
+local function CurrentExpansionName()
+    if type(GetExpansionLevel) ~= "function" or type(GetExpansionName) ~= "function" then
+        return nil
+    end
+
+    local ok, name = pcall(function()
+        return GetExpansionName(GetExpansionLevel())
+    end)
+    if not ok or Util.IsSecret(name) or type(name) ~= "string" or name == "" then
+        return nil
+    end
+
+    return name
+end
+
+-- "Midnight Alchemy" reads better as "Alchemy"; the API prefixes the variant
+-- with the expansion it belongs to and also returns that expansion name.
+local function ShortName(name, expansion)
+    if Util.IsSecret(name) or type(name) ~= "string" then
+        return nil
+    end
+
+    if type(expansion) == "string" and expansion ~= ""
+        and name:sub(1, #expansion + 1) == expansion .. " " then
+        return name:sub(#expansion + 2)
+    end
+
+    return name
+end
+
+-- The character's own profession slots. Authoritative: the skill line is the
+-- variant the client itself opens from the profession book.
+local function SlotLines()
     if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then
         return {}
     end
 
-    local slots = { GetProfessions() }
-    local lines = {}
+    local ok, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
+    if not ok then
+        return {}
+    end
 
-    for position = 1, 7 do
-        local skillIndex = slots[position]
-        if skillIndex then
+    local lines = {}
+    for _, skillIndex in ipairs({ prof1, prof2, prof3, prof4, prof5 }) do
+        if not Util.IsSecret(skillIndex) then
             -- GetProfessionInfo: name, texture, rank, maxRank, numSpells,
             -- spellOffset, skillLine, ...
-            local ok, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
-            if ok and type(skillLine) == "number" and skillLine > 0 then
+            local infoOk, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
+            if infoOk and not Util.IsSecret(skillLine) and type(skillLine) == "number"
+                and skillLine > 0 then
                 lines[#lines + 1] = skillLine
             end
         end
@@ -56,65 +117,169 @@ local function GetProfessionLines()
     return lines
 end
 
--- "Midnight Alchemy" reads better as "Alchemy"; drop the expansion prefix the
--- API prepends, using the expansion name the API also returns.
-local function ShortProfessionName(info)
-    local name = info.professionName or tostring(info.professionID)
-    local expansion = info.expansionName
-    if type(expansion) == "string" and expansion ~= ""
-        and name:sub(1, #expansion + 1) == expansion .. " " then
-        return name:sub(#expansion + 2)
+-- Every profession variant the character has trained, in any expansion, with
+-- the fields that tell the expansions apart.
+local function TrainedVariants()
+    local getAll = C_TradeSkillUI and C_TradeSkillUI.GetAllProfessionTradeSkillLines
+    local getInfo = C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID
+    if type(getAll) ~= "function" or type(getInfo) ~= "function" then
+        return {}
     end
-    return name
+
+    local ok, all = pcall(getAll)
+    if not ok or type(all) ~= "table" then
+        return {}
+    end
+
+    local variants = {}
+    for _, skillLineID in ipairs(all) do
+        if not Util.IsSecret(skillLineID) and type(skillLineID) == "number" then
+            local infoOk, info = pcall(getInfo, skillLineID)
+            local skill = infoOk and Field(info, "skillLevel") or nil
+            -- An untrained variant sits at skill 0, which is how the game-wide
+            -- list is cut down to this character's professions.
+            if type(skill) == "number" and skill > 0 then
+                local expansion = Field(info, "expansionName")
+                local name = Field(info, "professionName")
+                variants[#variants + 1] = {
+                    skillLineID = skillLineID,
+                    name = name,
+                    expansion = expansion,
+                    short = ShortName(name, expansion) or tostring(skillLineID),
+                }
+            end
+        end
+    end
+
+    return variants
 end
 
+-- Variants of the expansion the player is in: one line per profession the
+-- character has, and no rows left over from earlier expansions.
+local function CurrentExpansionLines()
+    local expansion = CurrentExpansionName()
+    if not expansion then
+        return {}
+    end
+
+    local lines = {}
+    for _, variant in ipairs(TrainedVariants()) do
+        if variant.expansion == expansion then
+            lines[#lines + 1] = variant.skillLineID
+        end
+    end
+
+    return lines
+end
+
+-- Last resort when the expansion is unknown: one line per profession, keeping
+-- the highest skill line ID, which is the variant added most recently.
+local function NewestVariantLines()
+    local order, chosen = {}, {}
+    for _, variant in ipairs(TrainedVariants()) do
+        local existing = chosen[variant.short]
+        if not existing then
+            order[#order + 1] = variant.short
+            chosen[variant.short] = variant
+        elseif variant.skillLineID > existing.skillLineID then
+            chosen[variant.short] = variant
+        end
+    end
+
+    local lines = {}
+    for _, key in ipairs(order) do
+        lines[#lines + 1] = chosen[key].skillLineID
+    end
+
+    return lines
+end
+
+local Strategies = {
+    { name = "character slots", lines = SlotLines },
+    { name = "current expansion", lines = CurrentExpansionLines },
+    { name = "newest variant", lines = NewestVariantLines },
+}
+
 local function ReadProfession(skillLineID)
-    local getInfo = C_TradeSkillUI.GetProfessionInfoBySkillLineID
-    local ok, info = pcall(getInfo, skillLineID)
-    if not ok or type(info) ~= "table" or not info.professionID then
+    local getInfo = C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID
+    if type(getInfo) ~= "function" then
         return nil
     end
 
+    local ok, info = pcall(getInfo, skillLineID)
+    if not ok or type(info) ~= "table" or Util.IsSecret(info) then
+        return nil
+    end
+
+    local professionID = Field(info, "professionID")
+    if type(professionID) ~= "number" then
+        return nil
+    end
+
+    local skill = Field(info, "skillLevel")
+    local maxSkill = Field(info, "maxSkillLevel")
+
     local profession = {
-        professionID = info.professionID,
-        name = ShortProfessionName(info),
-        skill = info.skillLevel or 0,
-        maxSkill = info.maxSkillLevel or 0,
+        professionID = professionID,
+        name = ShortName((Field(info, "professionName")), (Field(info, "expansionName")))
+            or tostring(professionID),
+        skill = type(skill) == "number" and skill or 0,
+        maxSkill = type(maxSkill) == "number" and maxSkill or 0,
     }
 
     -- Gathering professions have no concentration currency; they are kept out
     -- of the snapshot entirely because the view is about concentration.
     local getCurrency = C_TradeSkillUI.GetConcentrationCurrencyID
-    local currencyID = getCurrency and select(2, pcall(getCurrency, info.professionID)) or nil
-    if type(currencyID) ~= "number" or currencyID == 0 then
+    local currencyID = getCurrency and select(2, pcall(getCurrency, professionID)) or nil
+    if Util.IsSecret(currencyID) or type(currencyID) ~= "number" or currencyID == 0 then
         return nil
     end
 
-    local currency = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo
-        and select(2, pcall(C_CurrencyInfo.GetCurrencyInfo, currencyID)) or nil
-    if type(currency) ~= "table" then
+    local getCurrencyInfo = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo
+    local currency = getCurrencyInfo and select(2, pcall(getCurrencyInfo, currencyID)) or nil
+    if type(currency) ~= "table" or Util.IsSecret(currency) then
         return nil
     end
 
-    local current = Util.SafeValue(currency.quantity)
-    local max = Util.SafeValue(currency.maxQuantity)
+    local current = (Util.SafeValue(currency.quantity))
+    local max = (Util.SafeValue(currency.maxQuantity))
     if type(current) ~= "number" or type(max) ~= "number" or max <= 0 then
         return nil
     end
 
+    local rechargeAmount = (Util.SafeValue(currency.rechargingAmountPerCycle))
+    local rechargeCycle = (Util.SafeValue(currency.rechargingCycleDurationMS))
+
     profession.currencyID = currencyID
     profession.current = current
     profession.max = max
-    profession.rechargeAmount = Util.SafeValue(currency.rechargingAmountPerCycle) or 0
-    profession.rechargeCycleSeconds = math.floor((Util.SafeValue(currency.rechargingCycleDurationMS) or 0) / 1000)
+    profession.rechargeAmount = type(rechargeAmount) == "number" and rechargeAmount or 0
+    profession.rechargeCycleSeconds = type(rechargeCycle) == "number"
+        and math.floor(rechargeCycle / 1000) or 0
     profession.capturedAt = time()
 
     return profession
 end
 
+local function ReadProfessions(lines)
+    local professions, seen = {}, {}
+    for _, skillLineID in ipairs(lines) do
+        local profession = ReadProfession(skillLineID)
+        if profession and not seen[profession.professionID] then
+            seen[profession.professionID] = true
+            professions[#professions + 1] = profession
+        end
+    end
+
+    return professions
+end
+
 --------------------------------------------------------------------------
 -- Snapshot of the current character
 --------------------------------------------------------------------------
+
+-- Which source produced the last snapshot; the debug command reports it.
+Tracker.lastStrategy = nil
 
 function Tracker:Scan()
     local db = GetDB()
@@ -135,17 +300,45 @@ function Tracker:Scan()
         professions = {},
     }
 
-    local seen = {}
-    for _, skillLineID in ipairs(GetProfessionLines()) do
-        local profession = ReadProfession(skillLineID)
-        if profession and not seen[profession.professionID] then
-            seen[profession.professionID] = true
-            char.professions[#char.professions + 1] = profession
+    Tracker.lastStrategy = nil
+    -- A source that returned skill lines shows the client answered; it just
+    -- answered without concentration (gathering professions, or unreadable
+    -- profession info). Only a source that returned nothing at all is a read
+    -- failure worth preserving the previous snapshot for.
+    local answered = false
+    for _, strategy in ipairs(Strategies) do
+        local lines = strategy.lines()
+        if #lines > 0 then
+            answered = true
+            local professions = ReadProfessions(lines)
+            if #professions > 0 then
+                char.professions = professions
+                Tracker.lastStrategy = strategy.name
+                break
+            end
         end
     end
 
-    db.chars[name .. "-" .. char.realm] = char
-    ns:Debug(("profession snapshot for %s (%d with concentration)"):format(name, #char.professions))
+    local key = name .. "-" .. char.realm
+    if #char.professions == 0 then
+        if answered then
+            ns:Debug(("no concentration for %s"):format(name))
+        else
+            -- Nothing readable: keep what the last login saw instead of
+            -- blanking a report the player relies on.
+            local previous = db.chars[key]
+            if previous and previous.professions then
+                char.professions = previous.professions
+            end
+            ns:Debug(("no concentration readable for %s, keeping %d stored")
+                :format(name, #char.professions))
+        end
+    else
+        ns:Debug(("profession snapshot for %s (%d with concentration, via %s)")
+            :format(name, #char.professions, tostring(Tracker.lastStrategy)))
+    end
+
+    db.chars[key] = char
     return char
 end
 
@@ -233,6 +426,126 @@ function Tracker:GetReport()
 end
 
 --------------------------------------------------------------------------
+-- Diagnostics
+--
+-- /myqol profs debug prints the API chain behind a snapshot. The client
+-- changes which values addon code may read between builds, so when the window
+-- is empty this says which step lost the data.
+--------------------------------------------------------------------------
+
+-- Never let a secret reach tostring: doing so raises and would hide the very
+-- information this command exists to show.
+local function Describe(value)
+    if Util.IsSecret(value) then
+        return "<secret>"
+    end
+    if value == nil then
+        return "nil"
+    end
+    if type(value) == "table" then
+        return "<table>"
+    end
+    return tostring(value)
+end
+
+local function DescribeCurrency(professionID)
+    local getCurrencyID = C_TradeSkillUI and C_TradeSkillUI.GetConcentrationCurrencyID
+    if type(getCurrencyID) ~= "function" then
+        return "no GetConcentrationCurrencyID"
+    end
+
+    local ok, currencyID = pcall(getCurrencyID, professionID)
+    if not ok then
+        return "currency id error: " .. Describe(currencyID)
+    end
+    if Util.IsSecret(currencyID) then
+        return "<secret currency id>"
+    end
+    if type(currencyID) ~= "number" or currencyID == 0 then
+        return "no concentration currency"
+    end
+
+    local getCurrencyInfo = C_CurrencyInfo and C_CurrencyInfo.GetCurrencyInfo
+    local infoOk, currency = false, nil
+    if type(getCurrencyInfo) == "function" then
+        infoOk, currency = pcall(getCurrencyInfo, currencyID)
+    end
+    if not infoOk or type(currency) ~= "table" then
+        return ("currency %s: unreadable"):format(tostring(currencyID))
+    end
+
+    return ("currency %s: %s/%s"):format(tostring(currencyID),
+        Describe((Field(currency, "quantity"))), Describe((Field(currency, "maxQuantity"))))
+end
+
+local function DescribeProfessionInfo(skillLineID)
+    local getInfo = C_TradeSkillUI and C_TradeSkillUI.GetProfessionInfoBySkillLineID
+    if type(getInfo) ~= "function" then
+        return "no GetProfessionInfoBySkillLineID"
+    end
+
+    local ok, info = pcall(getInfo, skillLineID)
+    if not ok then
+        return "error: " .. Describe(info)
+    end
+    if type(info) ~= "table" or Util.IsSecret(info) then
+        return "no info"
+    end
+
+    return ("professionID %s, expansion %s, skill %s, %s"):format(
+        Describe((Field(info, "professionID"))), Describe((Field(info, "expansionName"))),
+        Describe((Field(info, "skillLevel"))), DescribeCurrency((Field(info, "professionID"))))
+end
+
+function Tracker:PrintDebug()
+    ns:Print("concentration diagnostics")
+
+    local levelOk, level = false, nil
+    if type(GetExpansionLevel) == "function" then
+        levelOk, level = pcall(GetExpansionLevel)
+    end
+    ns:Print(("  expansion: %s (level %s)"):format(
+        Describe(CurrentExpansionName()), levelOk and Describe(level) or "unknown"))
+
+    local _, prof1, prof2, prof3, prof4, prof5 = false, nil, nil, nil, nil, nil
+    if type(GetProfessions) == "function" then
+        _, prof1, prof2, prof3, prof4, prof5 = pcall(GetProfessions)
+    end
+    ns:Print(("  GetProfessions: %s, %s, %s, %s, %s"):format(
+        Describe(prof1), Describe(prof2), Describe(prof3), Describe(prof4), Describe(prof5)))
+
+    local position = 0
+    for _, skillIndex in ipairs({ prof1, prof2, prof3, prof4, prof5 }) do
+        position = position + 1
+
+        local infoOk, name, _, rank, maxRank, _, _, skillLine = false, nil, nil, nil, nil, nil, nil, nil
+        if type(GetProfessionInfo) == "function" then
+            infoOk, name, _, rank, maxRank, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
+        end
+        ns:Print(("  slot %d: %s rank %s/%s skillLine %s"):format(
+            position, Describe(name), Describe(rank), Describe(maxRank), Describe(skillLine)))
+
+        if infoOk then
+            ns:Print("    " .. DescribeProfessionInfo(skillLine))
+        end
+    end
+
+    local variants = TrainedVariants()
+    ns:Print(("  trained variants in the game-wide list: %d"):format(#variants))
+    for _, variant in ipairs(variants) do
+        local infoOk, info = pcall(C_TradeSkillUI.GetProfessionInfoBySkillLineID, variant.skillLineID)
+        local professionID = infoOk and Field(info, "professionID") or nil
+        ns:Print(("    %s %s [%s] %s"):format(Describe(variant.skillLineID),
+            Describe(variant.name), Describe(variant.expansion), DescribeCurrency(professionID)))
+    end
+
+    for _, strategy in ipairs(Strategies) do
+        ns:Print(("  source '%s': %d skill lines"):format(strategy.name, #strategy.lines()))
+    end
+    ns:Print(("  last snapshot from: %s"):format(tostring(Tracker.lastStrategy or "none")))
+end
+
+--------------------------------------------------------------------------
 -- Feature registration
 --------------------------------------------------------------------------
 
@@ -260,9 +573,15 @@ ns:NewFeature({
             Tracker:Scan()
             Refresh()
         end)
-        ns:RegisterCommand("profs", "Concentration across alts", function()
-            ns.ProfessionWindow:Toggle()
-        end)
+        ns:RegisterCommand("profs", "Concentration across alts (debug for diagnostics)",
+            function(rest)
+                local verb = type(rest) == "string" and rest:match("^%s*(%S*)") or ""
+                if verb == "debug" then
+                    Tracker:PrintDebug()
+                else
+                    ns.ProfessionWindow:Toggle()
+                end
+            end)
 
         Tracker:Scan()
     end,

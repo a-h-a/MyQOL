@@ -115,7 +115,7 @@ function Window:Ensure()
 
     frame.Empty = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     frame.Empty:SetPoint("TOPLEFT", PADDING, -40)
-    frame.Empty:SetText("No concentration recorded yet. Log into an alt.")
+    frame.Empty:SetText("No concentration recorded yet. Log into an alt, or run /mq profs debug.")
 
     frame.Footer = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     frame.Footer:SetPoint("BOTTOMLEFT", PADDING, PADDING)
@@ -156,7 +156,7 @@ function Window:Refresh()
     end
 
     if index == 0 then
-        frame.Empty:SetText("No concentration recorded yet. Log into an alt.")
+        frame.Empty:SetText("No concentration recorded yet. Log into an alt, or run /mq profs debug.")
     else
         frame.Empty:SetText("")
     end
