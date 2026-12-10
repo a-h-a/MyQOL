@@ -1,7 +1,7 @@
 -- features/ProfessionTrackerWindow.lua - movable concentration overview.
 --
--- Same pattern as the vault window: built on first use, one row per alt and
--- profession, highest concentration first.
+-- One line per character: "<name>  Alchemy 785/1000 | Inscription 743/1000".
+-- Highest concentration first, so a capped profession is at the top.
 
 local addonName, ns = ...
 
@@ -9,8 +9,8 @@ local Window = {}
 ns.ProfessionWindow = Window
 
 local FRAME_NAME = "MyQolProfessionFrame"
-local WIDTH = 380
-local ROW_HEIGHT = 34
+local WIDTH = 470
+local ROW_HEIGHT = 22
 local PADDING = 12
 -- 14 rows fit above the bottom of a 1080p screen; more is reported, not drawn.
 local MAX_ROWS = 14
@@ -21,27 +21,6 @@ local function ClassColor(class)
         return color.r or 1, color.g or 1, color.b or 1
     end
     return 1, 1, 1
-end
-
-local function FormatDuration(seconds)
-    if not seconds then
-        return nil
-    end
-    if seconds < 60 then
-        return "<1m"
-    end
-
-    local minutes = math.floor(seconds / 60)
-    if minutes < 60 then
-        return ("%dm"):format(minutes)
-    end
-
-    local hours = math.floor(minutes / 60)
-    if hours < 24 then
-        return ("%dh"):format(hours)
-    end
-
-    return ("%dd %dh"):format(math.floor(hours / 24), hours % 24)
 end
 
 local function SavePosition(frame)
@@ -59,21 +38,32 @@ local function SavePosition(frame)
     }
 end
 
+-- Numbers in green mean that profession is at the cap.
+local function FormatRow(row)
+    local red, green, blue = ClassColor(row.class)
+    local parts = {}
+
+    for _, profession in ipairs(row.professions) do
+        local value = ("%d/%d"):format(profession.current, profession.max)
+        if profession.capped then
+            value = "|cff33ff33" .. value .. "|r"
+        end
+        parts[#parts + 1] = ("%s %s"):format(profession.name, value)
+    end
+
+    return ("|cff%02x%02x%02x%s|r  %s"):format(
+        math.floor(red * 255), math.floor(green * 255), math.floor(blue * 255),
+        row.name, table.concat(parts, " |cff555555| |r"))
+end
+
 local function CreateRow(frame)
     local row = CreateFrame("Frame", nil, frame)
     row:SetHeight(ROW_HEIGHT)
 
-    row.Name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.Name:SetPoint("TOPLEFT", 0, 0)
-
-    row.Badge = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.Badge:SetPoint("TOPRIGHT", 0, 0)
-    row.Badge:SetJustifyH("RIGHT")
-
-    row.Detail = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.Detail:SetPoint("TOPLEFT", 0, -15)
-    row.Detail:SetPoint("RIGHT", 0, 0)
-    row.Detail:SetJustifyH("LEFT")
+    row.Text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.Text:SetPoint("TOPLEFT", 0, 0)
+    row.Text:SetPoint("RIGHT", 0, 0)
+    row.Text:SetJustifyH("LEFT")
 
     return row
 end
@@ -124,7 +114,7 @@ function Window:Ensure()
     close:SetPoint("TOPRIGHT", -4, -4)
 
     frame.Empty = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    frame.Empty:SetPoint("TOPLEFT", PADDING, -44)
+    frame.Empty:SetPoint("TOPLEFT", PADDING, -40)
     frame.Empty:SetText("No concentration recorded yet. Log into an alt.")
 
     frame.Footer = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -147,6 +137,7 @@ function Window:Refresh()
     for position = 1, shown do
         local row = report[position]
         index = index + 1
+
         local widget = self.rows[index]
         if not widget then
             widget = CreateRow(frame)
@@ -154,20 +145,9 @@ function Window:Refresh()
         end
 
         widget:ClearAllPoints()
-        widget:SetPoint("TOPLEFT", PADDING, -44 - (index - 1) * ROW_HEIGHT)
+        widget:SetPoint("TOPLEFT", PADDING, -40 - (index - 1) * ROW_HEIGHT)
         widget:SetPoint("RIGHT", -PADDING, 0)
-
-        local red, green, blue = ClassColor(row.class)
-        widget.Name:SetFormattedText("|cff%02x%02x%02x%s|r  |cff888888%s|r",
-            math.floor(red * 255), math.floor(green * 255), math.floor(blue * 255),
-            row.name, row.profession)
-
-        local eta = FormatDuration(row.secondsToFull)
-        widget.Badge:SetText(row.capped
-            and "|cff33ff33full|r"
-            or (eta and ("|cff888888%s|r"):format(eta) or ""))
-
-        widget.Detail:SetText(("%d/%d  (%d%%)"):format(row.current, row.max, row.percent))
+        widget.Text:SetText(FormatRow(row))
         widget:Show()
     end
 
@@ -186,7 +166,7 @@ function Window:Refresh()
         and ("|cff888888%d more (log the rest of your alts in to see them)|r"):format(hidden)
         or "")
 
-    frame:SetHeight(44 + index * ROW_HEIGHT + (hidden > 0 and 18 or 0) + PADDING)
+    frame:SetHeight(40 + index * ROW_HEIGHT + (hidden > 0 and 18 or 0) + PADDING)
 end
 
 function Window:IsShown()

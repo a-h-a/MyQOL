@@ -458,27 +458,29 @@ check(char and char.professions[2].name == "Inscription", "second profession rec
 check(char and char.professions[1].rechargeCycleSeconds == 3600, "recharge cycle converted to seconds")
 
 local rows = ns.ProfessionTracker:GetReport()
-check(#rows == 2, "expansion variants do not become rows", #rows)
-check(rows[1].profession == "Alchemy" and rows[1].percent == 79, "alchemy percentage",
-    rows[1] and rows[1].percent)
-check(rows[2].profession == "Inscription" and rows[2].percent == 74, "inscription percentage",
-    rows[2] and rows[2].percent)
-check(rows[1].secondsToFull == 79200, "time to cap computed", rows[1] and rows[1].secondsToFull)
+check(#rows == 1, "one row per character, expansion variants add none", #rows)
+check(rows[1].professions[1].name == "Alchemy" and rows[1].professions[1].percent == 79,
+    "alchemy percentage", rows[1] and rows[1].professions[1].percent)
+check(rows[1].professions[2].name == "Inscription" and rows[1].professions[2].percent == 74,
+    "inscription percentage", rows[1] and rows[1].professions[2].percent)
 
 -- Concentration keeps regenerating while the alt is offline.
 Wow.now = Wow.now + 3 * 3600
 rows = ns.ProfessionTracker:GetReport()
-check(rows[1].current == 815, "concentration projected forward", rows[1] and rows[1].current)
+check(rows[1].professions[1].current == 815, "concentration projected forward",
+    rows[1] and rows[1].professions[1].current)
 
 -- Hitting the cap must be visible, and stops the countdown.
 Wow.currencies[1].quantity = 995
 Wow.fire("CURRENCY_DISPLAY_UPDATE")
 rows = ns.ProfessionTracker:GetReport()
-check(rows[1].current == 995, "rescan captures the new quantity", rows[1] and rows[1].current)
+check(rows[1].professions[1].current == 995, "rescan captures the new quantity",
+    rows[1] and rows[1].professions[1].current)
 Wow.now = Wow.now + 3600
 rows = ns.ProfessionTracker:GetReport()
-check(rows[1].capped == true, "reaching the cap is flagged", rows[1] and rows[1].current)
-check(rows[1].secondsToFull == nil, "no countdown once capped")
+check(rows[1].professions[1].capped == true, "reaching the cap is flagged",
+    rows[1] and rows[1].professions[1].current)
+check(rows[1].professions[2].capped == false, "the other profession is untouched")
 
 -- Secret concentration is dropped instead of being formatted.
 local ns = freshLoad()
@@ -514,11 +516,16 @@ rows = ns.ProfessionTracker:GetReport()
 check(#rows == 2, "every alt with concentration is listed", #rows)
 check(rows[1].name == "A" and rows[2].name == "B", "highest concentration sorts first")
 
--- Window rendering for the professions view.
+-- Window rendering for the professions view: one line per character, both
+-- professions separated by a pipe.
 ns.db.professions = { chars = {
     ["A-Realm"] = { name = "A", class = "HUNTER", lastSeen = Wow.now,
-        professions = { { name = "Alchemy", current = 1000, max = 1000, capturedAt = Wow.now,
-            rechargeAmount = 0, rechargeCycleSeconds = 0 } } },
+        professions = {
+            { name = "Alchemy", current = 1000, max = 1000, capturedAt = Wow.now,
+                rechargeAmount = 0, rechargeCycleSeconds = 0 },
+            { name = "Inscription", current = 743, max = 1000, capturedAt = Wow.now,
+                rechargeAmount = 0, rechargeCycleSeconds = 0 },
+        } },
 } }
 
 local built, buildError = pcall(function()
@@ -532,9 +539,11 @@ for _, fontString in ipairs(Wow.fontStrings) do
     rendered[#rendered + 1] = fontString.text or ""
 end
 local renderedText = table.concat(rendered, " ")
-check(renderedText:find("Alchemy"), "profession name is rendered")
-check(renderedText:find("full"), "capped badge is rendered")
-check(renderedText:find("100%%"), "percentage is rendered")
+-- Drop escape codes so the layout can be asserted as the player sees it.
+local plainText = renderedText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+check(plainText:find("Alchemy 1000/1000 | Inscription 743/1000", 1, true),
+    "both professions render on one line, pipe separated", plainText)
+check(renderedText:find("|cff33ff33"), "capped value is highlighted")
 
 -- Profession rows beyond the cap are counted in the footer.
 ns.db.professions = { chars = {} }

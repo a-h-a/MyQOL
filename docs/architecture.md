@@ -151,7 +151,7 @@ needed:
 3. `dev/run.lua`: loads the real addon files in TOC order against
    `dev/mock/wow.lua`, drives login, features, commands, dispatch, migration,
    vault and profession scanning/reporting, concentration projection, window
-   build+refresh for both windows, and the Util helpers. 123 checks today.
+   build+refresh for both windows, and the Util helpers. 121 checks today.
 
 The mock only implements what the addon touches; a missing global fails loudly,
 which is how the suite catches accidental new API dependencies. UI layout,

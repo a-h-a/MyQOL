@@ -87,19 +87,25 @@ pins down but only the client can confirm.
 
 ## Display
 
-`/myqol profs` toggles a movable frame, one row per alt **and** profession,
-ordered by concentration percentage descending, so capped alts are on top:
+`/myqol profs` toggles a movable frame with **one line per character**, both
+professions on that line, ordered by the fullest profession first:
 
 ```
 Professions
-Name  Alchemy                  full
-1000/1000  (100%)
-Alt2  Blacksmithing            2d 2h
-500/1000  (50%)
+Urtarg  Alchemy 1000/1000 | Inscription 743/1000
+Alt2    Alchemy 785/1000 | Herbalism 412/1000
 ```
 
-At most 14 rows are drawn; the rest are counted in the footer. Twelve alts with
-two professions each would otherwise be taller than a 1080p screen.
+A capped value is green (`1000/1000`), which is the trigger to log that alt over.
+Profession order is the character's slot order, so the two columns stay put
+between logins.
+
+Time-to-cap is not shown: it was dropped when the row went from two lines to one
+so the numbers stay readable at 470px. Projection still applies, so the numbers
+already account for regeneration while the alt was offline.
+
+At most 14 rows are drawn; the rest are counted in the footer. Twelve alts would
+otherwise be taller than a 1080p screen.
 
 Captured secrets are dropped rather than formatted; a profession with secret
 data simply does not appear.

@@ -170,18 +170,6 @@ function Tracker:Project(profession, now)
     return math.min(max, current + cycles * amount)
 end
 
-local function SecondsToFull(profession, current)
-    local missing = (profession.max or 0) - current
-    local amount = profession.rechargeAmount or 0
-    local cycle = profession.rechargeCycleSeconds or 0
-
-    if missing <= 0 or amount <= 0 or cycle <= 0 then
-        return nil
-    end
-
-    return math.ceil(missing / amount) * cycle
-end
-
 local function BuildRows()
     local db = ns.db and ns.db.professions
     local rows = {}
@@ -191,41 +179,55 @@ local function BuildRows()
 
     local now = time()
     for key, char in pairs(db.chars) do
+        local professions = {}
+        local bestPercent = -1
+
         for _, profession in ipairs(char.professions or {}) do
             local current = Tracker:Project(profession, now)
             local max = profession.max or 0
             if max > 0 then
-                rows[#rows + 1] = {
-                    key = key,
-                    name = char.name,
-                    realm = char.realm or "",
-                    class = char.class,
-                    lastSeen = char.lastSeen or 0,
-                    profession = profession.name,
+                local percent = math.floor((current / max) * 100 + 0.5)
+                professions[#professions + 1] = {
+                    name = profession.name,
                     current = current,
                     max = max,
-                    percent = math.floor((current / max) * 100 + 0.5),
+                    percent = percent,
                     capped = current >= max,
-                    secondsToFull = SecondsToFull(profession, current),
                 }
+                if percent > bestPercent then
+                    bestPercent = percent
+                end
             end
+        end
+
+        if #professions > 0 then
+            rows[#rows + 1] = {
+                key = key,
+                name = char.name,
+                realm = char.realm or "",
+                class = char.class,
+                lastSeen = char.lastSeen or 0,
+                bestPercent = bestPercent,
+                professions = professions,
+            }
         end
     end
 
-    -- Highest concentration first: a capped alt is what needs a login.
+    -- One row per alt, fullest first: a capped profession is what needs a login.
     table.sort(rows, function(a, b)
-        if a.percent ~= b.percent then
-            return a.percent > b.percent
+        if a.bestPercent ~= b.bestPercent then
+            return a.bestPercent > b.bestPercent
         end
         if a.name ~= b.name then
             return a.name < b.name
         end
-        return a.profession < b.profession
+        return a.realm < b.realm
     end)
 
     return rows
 end
 
+-- One row per character, with that character's professions in slot order.
 function Tracker:GetReport()
     return BuildRows()
 end

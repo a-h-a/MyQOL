@@ -9,7 +9,7 @@ dev/check.sh
 
 That script parses `MyQol.toc`, runs `luac -p` on every shipped file, warns
 about `.lua` files that are not listed in the TOC, and then runs
-`dev/run.lua` (123 checks) with the Lua 5.1 interpreter in
+`dev/run.lua` (121 checks) with the Lua 5.1 interpreter in
 `dev/.toolchain/lua-5.1.5/src/lua`.
 
 ## One-time toolchain build
