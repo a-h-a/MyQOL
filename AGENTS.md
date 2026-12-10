@@ -47,7 +47,7 @@ MyQol.toc          addon metadata + load order (Interface 120107)
 Util.lua           dependency-free helpers, secret-value guards
 Core.lua           saved variables, migrations, event dispatch, feature registry
 Commands.lua       /myqol slash command
-features/          one file per feature (not created yet)
+features/          one or two files per feature: data layer + optional window
 dev/               offline mock client, test suite, check script (never shipped)
 docs/              architecture decisions and research notes
 wow-ui-source      symlink to the Blizzard interface source (read-only)
@@ -60,7 +60,7 @@ never add them to it.
 ## Build and verify
 
 ```sh
-dev/check.sh          # luac -p on shipped files + offline suite (65 checks)
+dev/check.sh          # luac -p on shipped files + offline suite (94 checks)
 ```
 
 `dev/check.sh` uses the locally built Lua 5.1 interpreter in
@@ -111,9 +111,17 @@ success.
 
 3. Undo every change in `OnDisable`: frames hidden/destroyed, hooks removed,
    CVars restored, timers cancelled.
-4. Add the file to `MyQol.toc` after `Core.lua`.
-5. Add offline checks in `dev/run.lua` for the parts that are pure logic, and a
-   manual in-game checklist for the rest.
+4. Expose UI or actions through `ns:RegisterCommand(verb, help, handler)` in
+   `OnEnable` and `ns:UnregisterCommand(verb)` in `OnDisable`, so `/myqol help`
+   never lists a dead command.
+5. Add the file to `MyQol.toc` after `Commands.lua`.
+6. Add offline checks in `dev/run.lua` for the parts that are pure logic, and a
+   manual in-game checklist for the rest. Keep the view separate from the data:
+   a pure `GetReport`-style function is testable, a frame is not.
+
+Prefer snapshot-and-store over live queries when the client only reports the
+current character, and treat any stored value as "as of when it was written" —
+stamp it with the period it belongs to instead of assuming it is current.
 
 ## Client/API constraints (12.1.7, interface 120107)
 
@@ -131,6 +139,17 @@ success.
   hint, the shipped source is the contract.
 - Avoid protected actions (action buttons, targeting, casting) unless the
   feature is explicitly about them; they need secure code paths and taint care.
+- `hooksecurefunc` cannot be undone, so a hooked body must early-return on the
+  feature flag; never rely on removing the hook in `OnDisable`.
+- Protected writes (`SetPoint`, `Show`, `Hide`, `SetAttribute`, `SetParent`) on
+  Blizzard frames must wait for `PLAYER_REGEN_ENABLED`. Never touch frames
+  Blizzard marks forbidden.
+- Prefer `EventUtil.ContinueOnAddOnLoaded`, `ContinueOnPlayerLogin`, and
+  `RegisterOnceFrameEventAndCallback` over hand-rolled load queues.
+- Namespace any custom event names: `EventRegistry` is global, so other addons
+  can trigger an unnamespaced name.
+- Built-in debugging: `/eventtrace` (events + callback traffic), `/dump`,
+  `/api`, `/fstack`, `/console scriptErrors 1`.
 
 ## Git
 

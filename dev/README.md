@@ -9,7 +9,7 @@ dev/check.sh
 
 That script parses `MyQol.toc`, runs `luac -p` on every shipped file, warns
 about `.lua` files that are not listed in the TOC, and then runs
-`dev/run.lua` (65 checks) with the Lua 5.1 interpreter in
+`dev/run.lua` (94 checks) with the Lua 5.1 interpreter in
 `dev/.toolchain/lua-5.1.5/src/lua`.
 
 ## One-time toolchain build
@@ -30,9 +30,15 @@ on `PATH` and exits with status 2 when no interpreter is available.
 ## How the suite works
 
 `dev/mock/wow.lua` installs the client globals the addon touches:
-`CreateFrame` (with event/script bookkeeping), `DEFAULT_CHAT_FRAME`, `print`,
-`format`, `wipe`, `CopyTable`, `strsplit`, `C_AddOns.GetAddOnMetadata`,
-`GetBuildInfo`, `UnitName`, `GetRealmName`, `SlashCmdList`.
+`CreateFrame` (event/script bookkeeping plus the widget methods the vault window
+uses), `CreateFontString`, `DEFAULT_CHAT_FRAME`, `print`, `format`, `wipe`,
+`CopyTable`, `strsplit`, `tinsert`, `UISpecialFrames`, `UIParent`,
+`C_AddOns.GetAddOnMetadata`, `GetBuildInfo`, `UnitName`, `GetRealmName`,
+`UnitClass`, `GetAverageItemLevel`, `RAID_CLASS_COLORS`, `Enum`,
+`C_DateAndTime`, `C_WeeklyRewards`, `SlashCmdList`, and a fixed `time`.
+
+Client state the vault tests drive lives on the mock itself: `Wow.now`,
+`Wow.secondsUntilReset`, `Wow.weeklyRewards.{activities,hasRewards,currentPeriod}`.
 
 `dev/run.lua` then:
 

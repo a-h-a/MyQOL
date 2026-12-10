@@ -1,18 +1,36 @@
 -- Commands.lua - slash command front end.
--- Kept deliberately small: anything that changes state goes through Core so the
--- in-game behaviour matches what the settings UI will do later.
+-- Built-in verbs live here; features register their own through Core, so
+-- anything state-changing still goes through the same dispatch path.
 
 local addonName, ns = ...
 
+local builtinHelp = {
+    "  list                 - features and their state",
+    "  enable <feature>     - turn a feature on",
+    "  disable <feature>    - turn a feature off",
+    "  toggle <feature>     - flip a feature",
+    "  on | off             - master switch",
+    "  debug                - toggle debug output",
+    "  reset                - restore defaults",
+}
+
 local function PrintHelp()
     ns:Print("commands:")
-    ns:Print("  list                 - features and their state")
-    ns:Print("  enable <feature>     - turn a feature on")
-    ns:Print("  disable <feature>    - turn a feature off")
-    ns:Print("  toggle <feature>     - flip a feature")
-    ns:Print("  on | off             - master switch")
-    ns:Print("  debug                - toggle debug output")
-    ns:Print("  reset                - restore defaults")
+    for _, line in ipairs(builtinHelp) do
+        ns:Print(line)
+    end
+
+    local featureCommands = ns:GetCommands()
+    local verbs = {}
+    for verb in pairs(featureCommands) do
+        verbs[#verbs + 1] = verb
+    end
+    table.sort(verbs)
+
+    for _, verb in ipairs(verbs) do
+        local command = featureCommands[verb]
+        ns:Print(("  %-20s - %s"):format(verb, command.help))
+    end
 end
 
 local function PrintList()
@@ -50,7 +68,7 @@ local function SetFeature(name, enabled)
     end
 end
 
-local commands = {
+local builtins = {
     ["list"] = function()
         PrintList()
     end,
@@ -96,7 +114,12 @@ local function HandleCommand(input)
         return
     end
 
-    local handler = commands[command]
+    local handler = builtins[command]
+    if not handler then
+        local featureCommand = ns:GetCommands()[command]
+        handler = featureCommand and featureCommand.handler
+    end
+
     if not handler then
         ns:Print("unknown command: " .. command)
         PrintHelp()

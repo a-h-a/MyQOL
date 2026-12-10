@@ -8,6 +8,10 @@
 package.path = "dev/mock/?.lua;" .. package.path
 local Wow = require("wow")
 
+-- The mock replaces the global print to capture addon output, so keep the real
+-- one for the harness report.
+local emit = print
+
 Wow.install()
 
 local checks = 0
@@ -111,7 +115,11 @@ local demo = ns:NewFeature({
 })
 
 check(demo.name == "demo", "NewFeature returns the feature")
-check(#ns:GetFeatures() == 1, "feature registry lists the feature")
+local listed = false
+for _, entry in ipairs(ns:GetFeatures()) do
+    if entry == demo then listed = true end
+end
+check(listed, "feature registry lists the feature")
 check(ns:GetFeature("demo") == demo, "GetFeature finds it by name")
 
 local duplicateOK = pcall(function()
@@ -253,6 +261,137 @@ check(ns:IsEnabled(), "reset restores the master switch default")
 check(ns:IsFeatureEnabled("cmd"), "reset restores feature defaults")
 
 --------------------------------------------------------------------------
+-- Great Vault tracker
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.now = 1700000000
+Wow.secondsUntilReset = 3600
+Wow.weeklyRewards = {
+    activities = {
+        { type = 1, index = 1, threshold = 2, progress = 2 }, -- raid, slot 1 full
+        { type = 1, index = 2, threshold = 4, progress = 3 }, -- raid, slot 2 started
+        { type = 1, index = 3, threshold = 6, progress = 3 },
+        { type = 2, index = 1, threshold = 1, progress = 1 }, -- dungeons, slot 1 full
+        { type = 2, index = 2, threshold = 4, progress = 1 }, -- dungeons, slot 2 started
+    },
+    hasRewards = false,
+    currentPeriod = true,
+}
+
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+local char = ns.db.vault and ns.db.vault.chars["Tester-TestRealm"]
+check(char ~= nil, "vault snapshot stored for the current character")
+check(char and #char.slots == 5, "every mapped activity is stored", char and #char.slots)
+check(char and char.week == 1700003600, "snapshot records the reset boundary", char and char.week)
+check(char and char.claimable == false, "nothing claimable when no reward is pending")
+check(char and char.ilvl == 615, "item level is rounded", char and char.ilvl)
+
+local report = ns.VaultTracker:GetReport()
+check(#report == 1, "one alt needs attention", #report)
+local row = report[1]
+check(row and row.name == "Tester", "report row names the alt", row and row.name)
+check(row and row.claimable == false and #row.pending == 2, "started categories are pending", row and #row.pending)
+check(row and row.categories[1].key == "raid" and row.categories[2].key == "dungeon",
+    "categories follow the display order")
+check(row and row.categories[1].unlocked == 1 and row.categories[1].total == 3, "unlocked slots are counted")
+check(row and row.categories[1].nextThreshold == 4 and row.categories[1].nextProgress == 3,
+    "next slot is the cheapest unfinished one")
+
+-- A claimable reward must surface even when nothing new happened in-game.
+Wow.weeklyRewards.hasRewards = true
+Wow.fire("WEEKLY_REWARDS_UPDATE")
+check(ns.db.vault.chars["Tester-TestRealm"].claimable == true, "claimable reward recorded on update")
+check(ns.VaultTracker:GetReport()[1].claimable == true, "claimable reward reaches the report")
+
+-- Rewards left over from an older reward period cannot be claimed.
+Wow.weeklyRewards.currentPeriod = false
+Wow.fire("WEEKLY_REWARDS_UPDATE")
+check(ns.db.vault.chars["Tester-TestRealm"].claimable == false, "older-period reward is not claimable")
+Wow.weeklyRewards.hasRewards = false
+Wow.weeklyRewards.currentPeriod = true
+
+-- Secret progress is dropped instead of being formatted into the UI.
+local ns = freshLoad()
+local originalIsSecret = _G.issecretvalue
+_G.issecretvalue = function(value)
+    return value == "secret"
+end
+Wow.weeklyRewards.activities = { { type = 1, index = 1, threshold = 2, progress = "secret" } }
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(#ns.db.vault.chars["Tester-TestRealm"].slots == 0, "secret progress is dropped, not formatted")
+_G.issecretvalue = originalIsSecret
+Wow.weeklyRewards.activities = {}
+
+-- Report filtering and ordering, against fixtures only.
+local ns = freshLoad()
+Wow.fire("ADDON_LOADED", "MyQol")
+ns.db.vault = { weekResetAt = 1000, chars = {
+    ["A-Realm"] = { name = "A", realm = "Realm", ilvl = 600, week = 1000, claimable = true,
+        slots = { { category = "raid", progress = 2, threshold = 2 } } },
+    ["B-Realm"] = { name = "B", realm = "Realm", ilvl = 610, week = 1000,
+        slots = { { category = "delves", progress = 1, threshold = 3 } } },
+    ["C-Realm"] = { name = "C", realm = "Realm", week = 1000,
+        slots = { { category = "raid", progress = 6, threshold = 6 } } },
+    ["D-Realm"] = { name = "D", realm = "Realm", week = 999, claimable = true, slots = {} },
+    ["E-Realm"] = { name = "E", realm = "Realm", week = 1000,
+        slots = { { category = "pvp", progress = 0, threshold = 3 } } },
+} }
+
+report = ns.VaultTracker:GetReport()
+check(#report == 2, "only alts that need action are listed", #report)
+check(report[1] and report[1].name == "A" and report[1].claimable, "claimable alts sort first")
+check(report[2] and report[2].name == "B", "started-but-unfinished alt follows")
+check(report.stale == 1, "alts from a previous reset are counted separately", report.stale)
+
+-- Slash command lifecycle follows the feature.
+Wow.fire("PLAYER_LOGIN")
+check(ns:GetCommands().vault ~= nil, "vault command registered while the feature is on")
+Wow.clearMessages()
+ns.HandleCommand("help")
+check(Wow.output():find("vault"), "help lists the feature command")
+ns:SetFeatureEnabled("vault-tracker", false)
+check(ns:GetCommands().vault == nil, "vault command removed when the feature is off")
+check(not ns:IsFeatureEnabled("vault-tracker"), "vault feature disabled")
+
+-- Window rendering: builds, renders a claim badge, and survives an empty list.
+local ns = freshLoad()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.vault.weekResetAt = 1000
+ns.db.vault.chars = {
+    ["A-Realm"] = { name = "A", realm = "Realm", class = "HUNTER", ilvl = 600, week = 1000,
+        claimable = true, slots = { { category = "raid", progress = 2, threshold = 2 } } },
+}
+
+local built, buildError = pcall(function()
+    ns.VaultWindow:Show()
+end)
+check(built, "window builds and refreshes", buildError)
+check(ns.VaultWindow:IsShown(), "window reports itself shown")
+
+local rendered = {}
+for _, fontString in ipairs(Wow.fontStrings) do
+    rendered[#rendered + 1] = fontString.text or ""
+end
+check(table.concat(rendered, " "):find("reward ready"), "claim badge is rendered")
+check(table.concat(rendered, " "):find("Raid 1/1"), "category progress is rendered")
+
+local refreshed, refreshError = pcall(function()
+    ns.db.vault.chars = {}
+    ns.VaultWindow:Refresh()
+end)
+check(refreshed, "window refreshes with no rows", refreshError)
+
+local toggled, toggleError = pcall(function()
+    ns.VaultWindow:Toggle()
+end)
+check(toggled and not ns.VaultWindow:IsShown(), "toggle hides the window", toggleError)
+
+--------------------------------------------------------------------------
 -- Util
 --------------------------------------------------------------------------
 
@@ -294,4 +433,4 @@ if #failures > 0 then
     os.exit(1)
 end
 
-print(("%d checks passed"):format(checks))
+emit(("%d checks passed"):format(checks))

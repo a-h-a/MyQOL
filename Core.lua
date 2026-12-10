@@ -267,6 +267,31 @@ function ns:ResetDB()
 end
 
 --------------------------------------------------------------------------
+-- Slash command registry
+--
+-- Core owns dispatch, Commands.lua owns the built-in verbs, and features add
+-- their own while enabled so `/myqol help` never advertises a dead command.
+--------------------------------------------------------------------------
+
+local commands = {}
+
+function ns:RegisterCommand(verb, help, handler)
+    assert(type(verb) == "string" and verb ~= "", "RegisterCommand needs a verb")
+    assert(type(handler) == "function", "RegisterCommand needs a handler")
+    assert(not commands[verb], "duplicate command: " .. tostring(verb))
+
+    commands[verb] = { help = help or "", handler = handler }
+end
+
+function ns:UnregisterCommand(verb)
+    commands[verb] = nil
+end
+
+function ns:GetCommands()
+    return commands
+end
+
+--------------------------------------------------------------------------
 -- Lifecycle
 --------------------------------------------------------------------------
 

@@ -6,8 +6,47 @@
 
 local Wow = {
     frames = {},
+    fontStrings = {},
     messages = {},
+    -- controllable client state
+    now = 1700000000,
+    secondsUntilReset = 3600,
+    playerName = "Tester",
+    playerRealm = "TestRealm",
+    playerClass = "HUNTER",
+    itemLevel = 615.4,
+    weeklyRewards = {
+        activities = {},
+        hasRewards = false,
+        currentPeriod = true,
+    },
 }
+
+local FontStringMethods = {}
+FontStringMethods.__index = FontStringMethods
+
+function FontStringMethods:SetPoint() end
+function FontStringMethods:SetJustifyH() end
+
+function FontStringMethods:SetText(text)
+    self.text = tostring(text)
+end
+
+function FontStringMethods:SetFormattedText(pattern, ...)
+    self.text = string.format(pattern, ...)
+end
+
+function FontStringMethods:GetText()
+    return self.text
+end
+
+function FontStringMethods:Show()
+    self.shown = true
+end
+
+function FontStringMethods:Hide()
+    self.shown = false
+end
 
 local FrameMethods = {}
 FrameMethods.__index = FrameMethods
@@ -48,8 +87,47 @@ function FrameMethods:IsShown()
     return self.shown
 end
 
+function FrameMethods:SetSize(width, height)
+    self.width, self.height = width, height
+end
+
+function FrameMethods:SetHeight(height)
+    self.height = height
+end
+
+function FrameMethods:SetPoint(point)
+    self.point = point
+end
+
+function FrameMethods:GetPoint()
+    local point = self.point or "CENTER"
+    return point, _G.UIParent, point, 0, 0
+end
+
+function FrameMethods:ClearAllPoints()
+    self.point = nil
+end
+
+function FrameMethods:CreateFontString()
+    local fontString = setmetatable({ text = "", shown = true }, FontStringMethods)
+    Wow.fontStrings[#Wow.fontStrings + 1] = fontString
+    return fontString
+end
+
+-- Cosmetic calls the addon makes but the harness has no reason to model.
+local noopMethods = {
+    "SetBackdrop", "SetBackdropColor", "SetFrameStrata", "SetClampedToScreen",
+    "SetMovable", "EnableMouse", "RegisterForDrag", "StartMoving",
+    "StopMovingOrSizing", "SetJustifyH", "SetParent",
+}
+
+for _, name in ipairs(noopMethods) do
+    FrameMethods[name] = function() end
+end
+
 function Wow.reset()
     Wow.frames = {}
+    Wow.fontStrings = {}
     Wow.messages = {}
 end
 
@@ -68,6 +146,18 @@ function Wow.install()
         end
         return frame
     end
+
+    _G.tinsert = table.insert
+    _G.UISpecialFrames = {}
+
+    _G.UIParent = setmetatable({
+        frameType = "Frame",
+        frameName = "UIParent",
+        events = {},
+        scripts = {},
+        shown = true,
+        point = "CENTER",
+    }, FrameMethods)
 
     _G.DEFAULT_CHAT_FRAME = {
         AddMessage = function(_, message)
@@ -128,12 +218,63 @@ function Wow.install()
     end
 
     _G.UnitName = function()
-        return "Tester"
+        return Wow.playerName
     end
 
     _G.GetRealmName = function()
-        return "TestRealm"
+        return Wow.playerRealm
     end
+
+    _G.UnitClass = function()
+        return Wow.playerClass, Wow.playerClass, 3
+    end
+
+    _G.GetAverageItemLevel = function()
+        return Wow.itemLevel
+    end
+
+    _G.time = function()
+        return Wow.now
+    end
+
+    _G.RAID_CLASS_COLORS = {
+        HUNTER = { r = 0.67, g = 0.83, b = 0.45 },
+        WARRIOR = { r = 0.78, g = 0.61, b = 0.43 },
+    }
+
+    _G.Enum = {
+        WeeklyRewardChestThresholdType = {
+            Raid = 1,
+            Activities = 2,
+            World = 3,
+            RankedPvP = 4,
+            Concession = 5,
+        },
+    }
+
+    _G.C_DateAndTime = {
+        GetSecondsUntilWeeklyReset = function()
+            return Wow.secondsUntilReset
+        end,
+    }
+
+    _G.C_WeeklyRewards = {
+        GetActivities = function(filter)
+            local activities = {}
+            for _, activity in ipairs(Wow.weeklyRewards.activities) do
+                if filter == nil or activity.type == filter then
+                    activities[#activities + 1] = activity
+                end
+            end
+            return activities
+        end,
+        HasAvailableRewards = function()
+            return Wow.weeklyRewards.hasRewards
+        end,
+        AreRewardsForCurrentRewardPeriod = function()
+            return Wow.weeklyRewards.currentPeriod
+        end,
+    }
 
     _G.SlashCmdList = {}
 end

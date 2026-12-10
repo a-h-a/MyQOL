@@ -24,10 +24,10 @@ Util.lua -> Core.lua -> Commands.lua -> features/*.lua
 the feature registry. Features load last and only *register*; they never touch
 saved variables directly and never handle `PLAYER_LOGIN` themselves.
 
-Why not one file per concern at the top level (as in `MyFirst`)? The feature
-count is expected to grow; a `features/` directory keeps the root stable and
-makes each feature reviewable in isolation. Why not a `Core/` subdirectory? Two
-files do not need a directory, and flat files keep TOC ordering obvious.
+Why not one file per concern at the top level? The feature count is expected to
+grow; a `features/` directory keeps the root stable and makes each feature
+reviewable in isolation. Why not a `Core/` subdirectory? Two files do not need a
+directory, and flat files keep TOC ordering obvious.
 
 ## 3. Bootstrap
 
@@ -150,7 +150,8 @@ needed:
    TOC.
 3. `dev/run.lua`: loads the real addon files in TOC order against
    `dev/mock/wow.lua`, drives login, features, commands, dispatch, migration,
-   and the Util helpers. 65 checks today.
+   vault scanning/reporting, a window build+refresh, and the Util helpers.
+   94 checks today.
 
 The mock only implements what the addon touches; a missing global fails loudly,
 which is how the suite catches accidental new API dependencies. UI layout,
@@ -159,12 +160,44 @@ an in-game checklist.
 
 Rejected: an in-game test addon. Two addons to maintain, and no CI-style gate.
 
-## 11. Open decisions
+## 11. Feature one: Great Vault tracker
 
-- **First features.** Not chosen yet. Candidates come from the owner's
-  installed addons used for a single capability; each candidate needs a
-  behaviour spec and an interference check against that addon before coding.
-- **Settings UI timing.** Build it with the first configurable feature, not
-  before.
+The first feature replaces a large addon used for a single capability: knowing
+which alt has a vault reward waiting, and what the next slot needs.
+
+The constraint that shapes it: `C_WeeklyRewards.GetActivities()` reports the
+logged-in character only. There is no alt query, so "alt X has a reward" can
+only mean "as of alt X's last login". That makes this a saved-data feature with
+a thin view, not a UI feature with data attached:
+
+- **Snapshot on login** (`PLAYER_ENTERING_WORLD`, `WEEKLY_REWARDS_UPDATE`) into
+  an account-wide table keyed `Name-Realm`, storing slot progress, claimability,
+  item level, and `lastSeen`.
+- **Week identity is the reset boundary** (`time() + GetSecondsUntilWeeklyReset`),
+  not a calendar week, so snapshots from different resets can never compare
+  equal. Anything older than the current boundary is stale, not merely old.
+- **Pure report layer** (`GetReport`) turns saved data into rows with no client
+  API calls. Everything interesting — filtering, ordering, staleness, "next slot"
+  selection — is therefore testable offline, and the window only formats rows.
+- **Actionable only:** a row appears when a reward is claimable, or when a
+  category has an unfinished slot the character already put points into.
+  Stale alts are counted, not listed, because their numbers are no longer true.
+- **Secret-value policy applied:** progress and item level go through
+  `Util.SafeValue`; a secret degrades the row instead of erroring.
+
+Deliberately excluded: reward item previews, per-difficulty breakdowns, tooltips,
+and any data from Blizzard's vault UI internals. Those are what makes the
+original addon large.
+
+Full design and in-game checklist: `docs/features/great-vault.md`.
+
+## 12. Open decisions
+
+- **Settings UI timing.** Build it with the first configurable feature. The vault
+  tracker needs none (one window, one command), so the Settings API stays unused
+  for now.
+- **Per-character overrides.** Still account-wide. The vault feature stores per
+  character data but its enable/disable state is shared, which is correct for a
+  tracker.
 - **Interface version policy.** Stay on the installed client's value; revisit on
   each patch, checking `wow-ui-source/version.txt`.

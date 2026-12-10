@@ -9,3 +9,5 @@
 Util.lua
 Core.lua
 Commands.lua
+features/VaultTrackerWindow.lua
+features/VaultTracker.lua
