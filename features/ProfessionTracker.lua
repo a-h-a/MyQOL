@@ -29,17 +29,43 @@ local function GetDB()
     return db.professions
 end
 
+-- Returns the skill lines this character actually has. Do NOT use
+-- C_TradeSkillUI.GetAllProfessionTradeSkillLines here: that is every profession
+-- variant in the game (Dragon Isles Alchemy, Khaz Algar Alchemy, Midnight
+-- Alchemy, ...), which listed ten professions on a character with two.
 local function GetProfessionLines()
-    local getLines = C_TradeSkillUI and C_TradeSkillUI.GetAllProfessionTradeSkillLines
-    if type(getLines) ~= "function" then
+    if type(GetProfessions) ~= "function" or type(GetProfessionInfo) ~= "function" then
         return {}
     end
 
-    local ok, lines = pcall(getLines)
-    if not ok or type(lines) ~= "table" then
-        return {}
+    local slots = { GetProfessions() }
+    local lines = {}
+
+    for position = 1, 7 do
+        local skillIndex = slots[position]
+        if skillIndex then
+            -- GetProfessionInfo: name, texture, rank, maxRank, numSpells,
+            -- spellOffset, skillLine, ...
+            local ok, _, _, _, _, _, _, skillLine = pcall(GetProfessionInfo, skillIndex)
+            if ok and type(skillLine) == "number" and skillLine > 0 then
+                lines[#lines + 1] = skillLine
+            end
+        end
     end
+
     return lines
+end
+
+-- "Midnight Alchemy" reads better as "Alchemy"; drop the expansion prefix the
+-- API prepends, using the expansion name the API also returns.
+local function ShortProfessionName(info)
+    local name = info.professionName or tostring(info.professionID)
+    local expansion = info.expansionName
+    if type(expansion) == "string" and expansion ~= ""
+        and name:sub(1, #expansion + 1) == expansion .. " " then
+        return name:sub(#expansion + 2)
+    end
+    return name
 end
 
 local function ReadProfession(skillLineID)
@@ -51,7 +77,7 @@ local function ReadProfession(skillLineID)
 
     local profession = {
         professionID = info.professionID,
-        name = info.professionName or tostring(info.professionID),
+        name = ShortProfessionName(info),
         skill = info.skillLevel or 0,
         maxSkill = info.maxSkillLevel or 0,
     }
@@ -109,9 +135,11 @@ function Tracker:Scan()
         professions = {},
     }
 
+    local seen = {}
     for _, skillLineID in ipairs(GetProfessionLines()) do
         local profession = ReadProfession(skillLineID)
-        if profession then
+        if profession and not seen[profession.professionID] then
+            seen[profession.professionID] = true
             char.professions[#char.professions + 1] = profession
         end
     end

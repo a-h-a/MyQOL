@@ -20,7 +20,8 @@ local Wow = {
         hasRewards = false,
         currentPeriod = true,
     },
-    professions = {},
+    professions = {},            -- the character's own professions (with skillIndex)
+    allProfessionVariants = {},  -- one entry per expansion variant in the game
     currencies = {},
 }
 
@@ -261,22 +262,27 @@ function Wow.install()
     }
 
     _G.C_TradeSkillUI = {
+        -- Game-wide: one entry per expansion variant. The addon must not use it
+        -- to decide which professions the character has.
         GetAllProfessionTradeSkillLines = function()
             local lines = {}
-            for _, profession in ipairs(Wow.professions) do
+            for _, profession in ipairs(Wow.allProfessionVariants) do
                 lines[#lines + 1] = profession.skillLineID
             end
             return lines
         end,
         GetProfessionInfoBySkillLineID = function(skillLineID)
-            for _, profession in ipairs(Wow.professions) do
-                if profession.skillLineID == skillLineID then
-                    return {
-                        professionID = profession.professionID,
-                        professionName = profession.name,
-                        skillLevel = profession.skill,
-                        maxSkillLevel = profession.maxSkill,
-                    }
+            for _, group in ipairs({ Wow.professions, Wow.allProfessionVariants }) do
+                for _, profession in ipairs(group) do
+                    if profession.skillLineID == skillLineID then
+                        return {
+                            professionID = profession.professionID,
+                            professionName = profession.name,
+                            expansionName = profession.expansion,
+                            skillLevel = profession.skill,
+                            maxSkillLevel = profession.maxSkill,
+                        }
+                    end
                 end
             end
         end,
@@ -289,6 +295,24 @@ function Wow.install()
             return 0
         end,
     }
+
+    -- name, texture, rank, maxRank, numSpells, spellOffset, skillLine, ...
+    _G.GetProfessions = function()
+        local slots = {}
+        for index, profession in ipairs(Wow.professions) do
+            slots[index] = profession.skillIndex
+        end
+        return unpack(slots)
+    end
+
+    _G.GetProfessionInfo = function(skillIndex)
+        for _, profession in ipairs(Wow.professions) do
+            if profession.skillIndex == skillIndex then
+                return profession.name, nil, profession.skill, profession.maxSkill, 0, 0,
+                    profession.skillLineID, 0, 0, 0, profession.name
+            end
+        end
+    end
 
     _G.C_CurrencyInfo = {
         GetCurrencyInfo = function(currencyID)

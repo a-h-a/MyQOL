@@ -11,7 +11,7 @@ local Util = ns.Util
 ns.name = addonName
 ns.version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata(addonName, "Version")) or "dev"
 
-local DB_VERSION = 1
+local DB_VERSION = 2
 
 -- Restored by the client into the MyQolDB global from ## SavedVariables.
 local defaults = {
@@ -43,7 +43,14 @@ end
 -- Add a function here when the schema changes; it receives the db table and
 -- runs once, in ascending version order. Never mutate old data in place
 -- without bumping DB_VERSION.
-local migrations = {}
+local migrations = {
+    -- v1 stored profession snapshots enumerated from the game-wide skill line
+    -- list, so offline alts carry rows for every expansion variant. Drop the
+    -- snapshots; each alt repopulates on its next login.
+    [2] = function(db)
+        db.professions = nil
+    end,
+}
 
 local function Migrate(db)
     local from = tonumber(db.version) or 0

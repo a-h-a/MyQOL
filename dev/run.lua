@@ -80,7 +80,7 @@ check(MyQolDB == nil, "ignores ADDON_LOADED for another addon")
 Wow.fire("ADDON_LOADED", "MyQol")
 check(type(MyQolDB) == "table", "MyQolDB created on ADDON_LOADED")
 check(type(ns.db) == "table", "ns.db points at saved variables")
-check(ns.db.version == 1, "schema version written", ns.db.version)
+check(ns.db.version == 2, "schema version written", ns.db.version)
 check(ns.db.enabled == true, "master switch defaults on")
 check(ns:IsEnabled(), "IsEnabled reflects the master switch")
 check(type(ns.db.features) == "table", "feature overrides table exists")
@@ -89,10 +89,18 @@ check(type(ns.db.features) == "table", "feature overrides table exists")
 MyQolDB = { version = 0, enabled = false }
 ns = loadAddon()
 Wow.fire("ADDON_LOADED", "MyQol")
-check(ns.db.version == 1, "db version migrated", ns.db.version)
+check(ns.db.version == 2, "db version migrated", ns.db.version)
 check(ns.db.enabled == false, "migration keeps existing values")
 check(ns.db.debug == false, "migration fills missing defaults")
 check(type(ns.db.features) == "table", "migration creates features table")
+
+-- v1 profession snapshots were built from the game-wide skill line list, so
+-- they contain bogus rows; the v2 migration drops them.
+MyQolDB = { version = 1, professions = { chars = { ["Alt-Realm"] = { name = "Alt" } } } }
+ns = loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+check(ns.db.professions == nil, "v1 profession snapshots are discarded", ns.db.professions)
+MyQolDB = nil
 
 --------------------------------------------------------------------------
 -- Feature lifecycle
@@ -414,12 +422,26 @@ check(toggled and not ns.VaultWindow:IsShown(), "toggle hides the window", toggl
 local ns = freshLoad()
 Wow.now = 1700000000
 Wow.professions = {
-    { skillLineID = 171, professionID = 171, name = "Alchemy", skill = 100, maxSkill = 100, currencyID = 1 },
-    { skillLineID = 182, professionID = 182, name = "Herbalism", skill = 100, maxSkill = 100, currencyID = 0 },
+    { skillIndex = 1, skillLineID = 171, professionID = 171, name = "Midnight Alchemy",
+        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 1 },
+    { skillIndex = 2, skillLineID = 773, professionID = 773, name = "Midnight Inscription",
+        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 2 },
+    { skillIndex = 3, skillLineID = 182, professionID = 182, name = "Midnight Herbalism",
+        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 0 },
+}
+-- The game-wide list holds one entry per expansion; a character with two
+-- professions must not grow rows from these.
+Wow.allProfessionVariants = {
+    { skillLineID = 171, professionID = 171, name = "Dragon Isles Alchemy", currencyID = 3 },
+    { skillLineID = 171, professionID = 171, name = "Khaz Algar Alchemy", currencyID = 3 },
+    { skillLineID = 171, professionID = 171, name = "Midnight Alchemy", currencyID = 3 },
 }
 Wow.currencies = {
-    [1] = { quantity = 500, maxQuantity = 1000, rechargingAmountPerCycle = 10,
+    [1] = { quantity = 785, maxQuantity = 1000, rechargingAmountPerCycle = 10,
         rechargingCycleDurationMS = 3600000 },
+    [2] = { quantity = 743, maxQuantity = 1000, rechargingAmountPerCycle = 10,
+        rechargingCycleDurationMS = 3600000 },
+    [3] = { quantity = 1000, maxQuantity = 1000 },
 }
 
 Wow.fire("ADDON_LOADED", "MyQol")
@@ -427,20 +449,26 @@ Wow.fire("PLAYER_LOGIN")
 
 local char = ns.db.professions.chars["Tester-TestRealm"]
 check(char ~= nil, "profession snapshot stored for the current character")
-check(char and #char.professions == 1, "gathering professions are skipped", char and #char.professions)
-check(char and char.professions[1].name == "Alchemy", "profession name recorded")
+check(char and #char.professions == 2, "only the character's professions are kept",
+    char and #char.professions)
+check(char and char.professions[1].name == "Alchemy", "expansion prefix is stripped",
+    char and char.professions[1].name)
+check(char and char.professions[2].name == "Inscription", "second profession recorded",
+    char and char.professions[2].name)
 check(char and char.professions[1].rechargeCycleSeconds == 3600, "recharge cycle converted to seconds")
 
 local rows = ns.ProfessionTracker:GetReport()
-check(#rows == 1, "one row per alt and profession", #rows)
-check(rows[1].percent == 50, "percentage computed", rows[1] and rows[1].percent)
-check(rows[1].capped == false, "half full is not capped")
-check(rows[1].secondsToFull == 180000, "time to cap computed", rows[1] and rows[1].secondsToFull)
+check(#rows == 2, "expansion variants do not become rows", #rows)
+check(rows[1].profession == "Alchemy" and rows[1].percent == 79, "alchemy percentage",
+    rows[1] and rows[1].percent)
+check(rows[2].profession == "Inscription" and rows[2].percent == 74, "inscription percentage",
+    rows[2] and rows[2].percent)
+check(rows[1].secondsToFull == 79200, "time to cap computed", rows[1] and rows[1].secondsToFull)
 
 -- Concentration keeps regenerating while the alt is offline.
 Wow.now = Wow.now + 3 * 3600
 rows = ns.ProfessionTracker:GetReport()
-check(rows[1].current == 530, "concentration projected forward", rows[1] and rows[1].current)
+check(rows[1].current == 815, "concentration projected forward", rows[1] and rows[1].current)
 
 -- Hitting the cap must be visible, and stops the countdown.
 Wow.currencies[1].quantity = 995
@@ -455,7 +483,8 @@ check(rows[1].secondsToFull == nil, "no countdown once capped")
 -- Secret concentration is dropped instead of being formatted.
 local ns = freshLoad()
 Wow.professions = {
-    { skillLineID = 171, professionID = 171, name = "Alchemy", skill = 100, maxSkill = 100, currencyID = 1 },
+    { skillIndex = 1, skillLineID = 171, professionID = 171, name = "Midnight Alchemy",
+        expansion = "Midnight", skill = 100, maxSkill = 100, currencyID = 1 },
 }
 Wow.currencies = { [1] = { quantity = "secret", maxQuantity = 1000 } }
 local originalIsSecret = _G.issecretvalue
