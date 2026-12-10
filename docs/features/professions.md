@@ -11,12 +11,24 @@ part is not built, for a concrete API reason documented below.
 Concentration is a **currency** attached to a profession:
 
 ```lua
-local lines = C_TradeSkillUI.GetAllProfessionTradeSkillLines()   -- skillLineIDs
-local info  = C_TradeSkillUI.GetProfessionInfoBySkillLineID(id)  -- Prof
+local slots = { GetProfessions() }                    -- this character's slots
+local _, _, _, _, _, _, skillLine = GetProfessionInfo(slots[1])
+local info  = C_TradeSkillUI.GetProfessionInfoBySkillLineID(skillLine)
 local cid   = C_TradeSkillUI.GetConcentrationCurrencyID(info.professionID)
 local money = C_CurrencyInfo.GetCurrencyInfo(cid)
 -- quantity, maxQuantity, rechargingAmountPerCycle, rechargingCycleDurationMS
 ```
+
+**Do not enumerate with `C_TradeSkillUI.GetAllProfessionTradeSkillLines()`.** It
+returns every profession variant in the game — Dragon Isles Alchemy, Khaz Algar
+Alchemy, Midnight Alchemy — so a character with two professions produced ten
+rows, most of them showing a capped 1000/1000 currency from an old expansion.
+`GetProfessions()` + `GetProfessionInfo(index)` return only what this character
+has; it is what Blizzard's own Midnight profession frame uses.
+
+`ProfessionInfo.professionName` carries the expansion prefix ("Midnight
+Alchemy"); the snapshot strips it using the `expansionName` field that comes back
+with it.
 
 Gathering professions return `0` for the concentration currency, so they never
 appear in the view — which is correct, they have none.
@@ -112,3 +124,10 @@ Still needs a client:
    listed and ordered by fill.
 
 `/dump MyQolDB.professions` shows the captured snapshots.
+
+## Schema note
+
+v1 of the saved variables contains profession snapshots built from the game-wide
+list, so alts that were offline keep the bogus rows. The v2 migration deletes
+`MyQolDB.professions` once; each alt repopulates its own entry on its next
+login.
