@@ -151,14 +151,19 @@ local function SpecInfo(index)
     return specID, name
 end
 
--- A loadout manager that keeps its own bars per talent loadout makes "one bar
--- set per spec" false: the live bars then depend on the selected loadout, so a
--- capture files one loadout's bars under the spec and an apply is undone the
--- next time the loadout changes. This feature exists to replace that behaviour,
--- so a loaded one is a hard refusal rather than a warning. The name is matched
--- loosely, because forks ship under TalentLoadoutManager, TalentLoadoutManager_*
--- and lowercase variants.
-local BAR_HOLDING_ADDON = "talentloadoutmanager"
+-- Two kinds of addon own the same slots this feature writes:
+--
+--   * a loadout manager with bars per talent loadout (TalentLoadoutManager and
+--     forks), which makes "one bar set per spec" false: the live bars then
+--     depend on the selected loadout, so a capture files one loadout's bars and
+--     an apply is undone by the next loadout change;
+--   * a bar backup tool (MySlot and friends), whose whole job is to hold a copy
+--     of the bars and write it back on demand.
+--
+-- Both are replaced by this feature, so a loaded one is a hard refusal rather
+-- than a warning. Matching is on a lowercase substring because the folders ship
+-- as TalentLoadoutManager, TalentLoadoutManager_*, MySlot, MySlot-master, ...
+local BAR_HOLDING_ADDONS = { "talentloadoutmanager", "myslot" }
 
 local function BarHoldingAddon()
     local ok, count = Call(C_AddOns and C_AddOns.GetNumAddOns)
@@ -168,11 +173,15 @@ local function BarHoldingAddon()
 
     for index = 1, count do
         local nameOk, name = Call(C_AddOns.GetAddOnName, index)
-        if nameOk and not Util.IsSecret(name) and type(name) == "string"
-            and name:lower():find(BAR_HOLDING_ADDON, 1, true) then
-            local loadedOk, loadedOrLoading, loaded = Call(C_AddOns.IsAddOnLoaded, name)
-            if loadedOk and (loadedOrLoading == true or loaded == true) then
-                return name
+        if nameOk and not Util.IsSecret(name) and type(name) == "string" then
+            local lower = name:lower()
+            for _, pattern in ipairs(BAR_HOLDING_ADDONS) do
+                if lower:find(pattern, 1, true) then
+                    local loadedOk, loadedOrLoading, loaded = Call(C_AddOns.IsAddOnLoaded, name)
+                    if loadedOk and (loadedOrLoading == true or loaded == true) then
+                        return name
+                    end
+                end
             end
         end
     end
@@ -721,7 +730,7 @@ function Sync:Capture(source)
 
     local barHoldingAddon = BarHoldingAddon()
     if barHoldingAddon then
-        return nil, ("cannot read bars while %s is loaded; it keeps its own bars per loadout"):format(
+        return nil, ("cannot read bars while %s is loaded; it keeps its own copy of them"):format(
             barHoldingAddon)
     end
 
@@ -1207,7 +1216,7 @@ local function CanWrite()
 
     local barHoldingAddon = BarHoldingAddon()
     if barHoldingAddon then
-        return false, ("%s is loaded and keeps its own bars per loadout"):format(barHoldingAddon)
+        return false, ("%s is loaded and keeps its own copy of the bars"):format(barHoldingAddon)
     end
 
     local ok, cursorType = Call(GetCursorInfo)

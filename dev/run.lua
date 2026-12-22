@@ -1766,10 +1766,24 @@ check(loadoutRecord ~= nil, "a disabled loadout manager does not block capture",
 Wow.loadedAddons["TalentLoadoutManager_Continued"] = true
 local blockedReport, blockedReason = ns.AltSync:Apply(loadoutRecord)
 check(blockedReport == nil, "apply is refused while a per-loadout bar addon is loaded")
-check(tostring(blockedReason):find("per loadout", 1, true),
+check(tostring(blockedReason):find("own copy of the bars", 1, true),
     "the apply refusal says why", blockedReason)
-Wow.installedAddons = { "MyQol" }
+
+-- A bar backup tool is the same kind of blocker under a different name: its job
+-- is to hold a copy of the bars and write it back.
+Wow.installedAddons = { "MyQol", "MySlot" }
 Wow.loadedAddons["TalentLoadoutManager_Continued"] = nil
+Wow.loadedAddons["MySlot"] = true
+local slotReport, slotReason = ns.AltSync:Apply(loadoutRecord)
+check(slotReport == nil and tostring(slotReason):find("MySlot", 1, true),
+    "a bar backup tool blocks apply by name", slotReason)
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"] and Wow.output():find("MySlot is loaded", 1, true),
+    "a bar backup tool blocks capture by name", Wow.output())
+
+Wow.installedAddons = { "MyQol" }
+Wow.loadedAddons["MySlot"] = nil
 Wow.actionBar = {}
 Wow.clearMessages()
 

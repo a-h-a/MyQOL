@@ -324,10 +324,12 @@ message the player sees:
 - while the main bar is pointed at another page: a vehicle, an override bar, a
   druid form (temp shapeshift) or a bonus bar makes slots 1-12 hold *that* page,
   so they would be filed as row 1;
-- while a loadout manager that keeps its own bars per loadout is loaded
-  (`TalentLoadoutManager` and forks, matched by name). It is a hard refusal, not
-  a warning: the bars on screen then belong to the selected loadout, and this
-  feature exists to replace exactly that. Installed-but-disabled is fine;
+- while another addon that owns these slots is loaded: a loadout manager with
+  bars per loadout (`TalentLoadoutManager` and forks) or a bar backup tool
+  (`MySlot` and friends), matched by name substring. It is a hard refusal, not a
+  warning — those bars belong to the selected loadout or to a stored copy, not
+  to the spec, and this feature exists to replace exactly that. Installed but
+  disabled is fine;
 - if another character owns the class template (`save` refuses; `template`
   takes over on purpose).
 
@@ -409,10 +411,13 @@ loadout names are per character.
 
 ### Still to check in-game
 
-0. **Before any of this: disable TalentLoadoutManager** (or its per-loadout bar
-   swap). While it is loaded, capture and apply refuse by name, because the bars
-   it can swap belong to the selected loadout rather than to the spec. Installed
-   but disabled is fine — that is the state to test in.
+0. **Before any of this: remove or disable the other bar holders.**
+   `TalentLoadoutManager` (its per-loadout bar swap at least) and `MySlot`
+   (whole addon — restoring a stored copy is what it is for) both make the live
+   bars say nothing about the spec. While either is loaded, capture and apply
+   refuse it by name. Installed but disabled is fine — that is the state to test
+   in. Both were removed on the owner's client, so an apply from now on should
+   never see this refusal.
 
 Capture:
 
