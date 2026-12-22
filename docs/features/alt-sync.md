@@ -103,6 +103,23 @@ rewrites bars unprompted on every alt is the kind of thing that gets an addon
 deleted after one surprise, so the default is off and the opt-in is stored per
 character. The template owner never follows its own template.
 
+**Switching loadouts is done by the sweep, on demand only.** `C_ClassTalents.LoadConfig(configID, true)`
+loads a loadout the way the talent UI does, so a set that is not running can be
+read for a moment and captured (`/mq sync sweep`). It is never automatic: it
+changes the character's talents and bars for a couple of seconds each. Refusals
+come first and cover what would make the walk pointless or unsafe — not the
+template owner, combat, a vehicle/override/shapeshift/bonus bar, another
+bar-holding addon, or a client that says talents cannot be changed. The config
+this character was running is always restored, and the synced-bars signature is
+printed at the start and after the restore, so "the bars came back" is a
+comparison rather than a hope. If the client refuses a load, the sweep says so in
+the client's own words and carries on, since a loadout that cannot load is not a
+reason to abandon the ones that can. Two things worth knowing: a loadout whose
+bars are identical to the previous one is reported as *sharing* them (nothing new
+to store), and a set captured on a loadout that keeps its own bars is stamped as
+such, so `/mq sync apply` only puts it on an alt that runs a matching own-bars
+loadout — which is the loadout-mismatch guard doing its job.
+
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
 / `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes talents and bars
@@ -258,6 +275,7 @@ these two options gets picked:
 | `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, stale marker |
 | `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
 | `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
+| `/mq sync sweep` | on the template: capture the live bars, then load each saved loadout of the spec, capture it, and switch back to the config it started on |
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
@@ -270,10 +288,12 @@ these two options gets picked:
 Switching talent loadout is what switches the bars, so the template character is
 where the sets are made and the alt is where one is chosen:
 
-1. **Template character: activate each loadout once.** The loadout load fires
-   `PLAYER_TALENT_UPDATE`; a moment later the capture files the bars under that
-   loadout's name. Nothing else is needed — a set that is never loaded cannot be
-   read, so it cannot be stored.
+1. **Template character: `/mq sync sweep`.** It captures the bars that are live
+   right now, then loads each saved loadout of the spec for a moment (about two
+   seconds each), captures the bars it swapped in, and puts the character back on
+   the config it started on. The loadout load also fires `PLAYER_TALENT_UPDATE`,
+   so switching one by hand in the talent UI does the same thing one set at a
+   time — a set that is never loaded cannot be read, so it cannot be stored.
 2. **`/mq sync show`** lists them: `spec 3 (ID 258), set "Dungeon": 30 slots sig
    ...`, `spec 3 (ID 258), set "Raid": 28 slots sig ...`.
 3. **Alt: load the loadout whose bars you want** (the same loadout the template's
@@ -506,6 +526,13 @@ Never run in game, so treat as unproven:
   (`PLAYER_TALENT_UPDATE`), a renamed loadout keeping its set, and the bare
   `apply` that resolves through the live loadout name. All offline-tested only.
   Everything verified above ran with a single set per spec.
+- **The loadout sweep** (`/mq sync sweep`): whether `C_ClassTalents.LoadConfig`
+  from an addon really swaps a private bar set in, how long the client needs
+  before the bars are readable, and whether restoring the starting config brings
+  the original bars back. The command prints the signatures that answer all
+  three; the run has not happened yet.
+  **Do it out of combat and not in a group encounter** the first time: the
+  character's talents change while it walks through the loadouts.
 
 ### Still to check in-game
 

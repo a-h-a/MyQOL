@@ -74,10 +74,13 @@ local Wow = {
         activeConfigID = nil,
         lastSelectedConfigID = nil,
         configIDs = {},
-        -- configID -> { name =, usesSharedActionBars = }. A loadout that keeps
-        -- its own bars swaps in its own set, which is what the record stamps and
-        -- what apply compares against.
+        -- configID -> { name =, usesSharedActionBars =, bars = }. A loadout that
+        -- keeps its own bars swaps in its own set, which is what the record
+        -- stamps and what apply compares against; `bars` is the mock's way of
+        -- playing that swap so a sweep can be observed.
         configInfo = {},
+        loadCalls = {},          -- every config LoadConfig was asked for, in order
+        loadResult = 3,          -- Enum.LoadConfigResult.Ready
         importString = "",
         serializationVersion = 2,
     },
@@ -699,6 +702,21 @@ function Wow.install()
         -- question from GetActiveConfigID, and the client answers both.
         GetLastSelectedSavedConfigID = function()
             return Wow.talents.lastSelectedConfigID
+        end,
+        -- Switching loadout, as an addon sees it: the running config changes and,
+        -- for a loadout that keeps its own bars, the bars are swapped. No events
+        -- are fired here; a test that wants the deferred capture can fire them.
+        LoadConfig = function(configID)
+            Wow.talents.loadCalls[#Wow.talents.loadCalls + 1] = configID
+            if Wow.talents.loadResult == 0 then
+                return 0, Wow.talents.changeError or "the client refused the switch"
+            end
+            Wow.talents.activeConfigID = configID
+            local info = Wow.talents.configInfo[configID]
+            if info and info.bars then
+                Wow.actionBar = info.bars
+            end
+            return Wow.talents.loadResult, nil
         end,
     }
 

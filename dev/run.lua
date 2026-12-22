@@ -2126,6 +2126,142 @@ Wow.playerName = "Tester"
 Wow.actionBar = {}
 
 --------------------------------------------------------------------------
+-- Alt sync: sweeping the loadouts
+--
+-- Only the running config's bars can be read, so a set that is never loaded
+-- cannot be captured. The sweep loads each saved loadout for a moment, captures
+-- it, and puts the character back on the config it started from. Talents change
+-- while it runs, so every reason to leave the client alone is a refusal up
+-- front, and the signatures at the start and the end say the bars came back.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+Wow.talents = {
+    -- The working config, which is not a saved loadout: the normal state.
+    activeConfigID = 500,
+    configIDs = { 7, 9 },
+    configInfo = {
+        [500] = {
+            name = "Beast Mastery", usesSharedActionBars = true,
+            bars = { [1] = { type = "spell", id = 133 } },
+        },
+        -- A loadout that keeps its own bars, so loading it swaps a set in.
+        [7] = {
+            name = "Dungeon", usesSharedActionBars = false,
+            bars = { [1] = { type = "spell", id = 34026 } },
+        },
+        -- A second loadout that shares the first one's bars.
+        [9] = {
+            name = "Raid", usesSharedActionBars = false,
+            bars = { [1] = { type = "spell", id = 34026 } },
+        },
+    },
+    importString = string.rep("B", 105),
+    serializationVersion = 2,
+    loadCalls = {},
+    loadResult = 3,
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
+
+-- An alt must not switch the template character's talents.
+Wow.playerName = "Alt"
+Wow.clearMessages()
+ns.HandleCommand("sync sweep")
+check(Wow.output():find("only the HUNTER template sweeps its loadouts", 1, true),
+    "a non-owner cannot sweep", Wow.output())
+check(#Wow.talents.loadCalls == 0, "a refused sweep loads nothing", #Wow.talents.loadCalls)
+
+Wow.playerName = "Tester"
+ns.HandleCommand("sync template")
+check(setOf(ns.db, "HUNTER", 1, "beast mastery") ~= nil,
+    "the template claims and captures the live working set")
+
+Wow.clearMessages()
+ns.HandleCommand("sync sweep")
+local planned = Wow.output()
+check(planned:find("2 loadout(s) to visit", 1, true),
+    "the sweep says how many loadouts it will visit", planned)
+check(planned:find('live set "Beast Mastery"', 1, true),
+    "the live set is captured before anything is switched", planned)
+
+-- The sweep walks on a timer: one step per loadout, then the restore.
+local steps = 0
+while #Wow.timers > 0 and steps < 20 do
+    Wow.runTimers()
+    steps = steps + 1
+end
+
+local swept = Wow.output()
+check(#Wow.talents.loadCalls == 3, "each loadout is loaded once and the start config last",
+    #Wow.talents.loadCalls)
+check(Wow.talents.loadCalls[1] == 7 and Wow.talents.loadCalls[2] == 9,
+    "the loadouts are visited in ID order", tostring(Wow.talents.loadCalls[1]))
+check(Wow.talents.loadCalls[3] == 500,
+    "the config this character started on is restored last", Wow.talents.loadCalls[3])
+check(Wow.talents.activeConfigID == 500,
+    "the character ends up on the config it started on", Wow.talents.activeConfigID)
+check(Wow.actionBar[1] and Wow.actionBar[1].id == 133,
+    "the bars are back to the working set", Wow.actionBar[1] and Wow.actionBar[1].id)
+
+check(swept:find('set "Dungeon": 1 slots, sig', 1, true)
+    and swept:find("different bars, so this loadout keeps its own set", 1, true),
+    "a loadout with its own set is reported as different", swept)
+check(swept:find('set "Raid": 1 slots, sig', 1, true)
+    and swept:find("same bars as the set before it", 1, true),
+    "a loadout that shares the previous one's bars is reported as the same", swept)
+check(swept:find('restored config 500, "Beast Mastery"', 1, true)
+    and swept:find("same bars", 1, true),
+    "the restore names the config and confirms the bars came back", swept)
+check(swept:find("3 set(s) captured", 1, true),
+    "the sweep counts the sets it stored", swept)
+
+check(setOf(ns.db, "HUNTER", 1, "dungeon") ~= nil
+    and setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
+    "every loadout the sweep visited is stored as its own set")
+check(setOf(ns.db, "HUNTER", 1, "dungeon").bars[1].id == 34026,
+    "a captured set holds that loadout's bars, not the working ones",
+    setOf(ns.db, "HUNTER", 1, "dungeon").bars[1].id)
+
+-- Combat stops it before the first switch: nothing is half-done.
+Wow.talents.loadCalls = {}
+Wow.clearMessages()
+Wow.inCombat = true
+ns.HandleCommand("sync sweep")
+check(Wow.output():find("sweep refused: cannot switch loadouts in combat", 1, true),
+    "the sweep is refused in combat", Wow.output())
+check(#Wow.talents.loadCalls == 0, "a sweep refused in combat loads nothing", #Wow.talents.loadCalls)
+Wow.inCombat = false
+
+-- A client that refuses the load must not leave the walk half-finished without
+-- saying so, and the restore still runs.
+Wow.talents.loadCalls = {}
+Wow.talents.loadResult = 0
+Wow.talents.changeError = "You cannot change talents right now."
+Wow.clearMessages()
+ns.HandleCommand("sync sweep")
+steps = 0
+while #Wow.timers > 0 and steps < 20 do
+    Wow.runTimers()
+    steps = steps + 1
+end
+local refusedLoad = Wow.output()
+check(refusedLoad:find("You cannot change talents right now", 1, true),
+    "a refused load is reported with the client's own words", refusedLoad)
+check(Wow.talents.loadCalls[#Wow.talents.loadCalls] == 500,
+    "the restore is still attempted after a refused load",
+    Wow.talents.loadCalls[#Wow.talents.loadCalls])
+Wow.talents.loadResult = 3
+Wow.talents.changeError = nil
+
+Wow.playerName = "Tester"
+Wow.actionBar = {}
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 
