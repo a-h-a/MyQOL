@@ -74,14 +74,17 @@ local Wow = {
         activeConfigID = nil,
         lastSelectedConfigID = nil,
         configIDs = {},
-        -- configID -> { name =, usesSharedActionBars =, bars = }. A loadout that
-        -- keeps its own bars swaps in its own set, which is what the record
-        -- stamps and what apply compares against; `bars` is the mock's way of
-        -- playing that swap so a sweep can be observed.
+        -- configID -> { name =, usesSharedActionBars = }. A loadout that keeps
+        -- its own bars swaps in its own set, which is what the record stamps and
+        -- what apply compares against.
         configInfo = {},
-        loadCalls = {},          -- every config LoadConfig was asked for, in order
-        loadResult = 3,          -- Enum.LoadConfigResult.Ready
+        -- The import string of the *live* talents: what GenerateImportString
+        -- answers for the base config. Loading a loadout applies its talents into
+        -- that config, so this is how the addon works out which loadout is live.
         importString = "",
+        -- configID -> import string, for the saved loadouts. A loadout whose
+        -- string equals the live one is the loadout that has been applied.
+        importStrings = {},
         serializationVersion = 2,
     },
 }
@@ -703,32 +706,23 @@ function Wow.install()
         GetLastSelectedSavedConfigID = function()
             return Wow.talents.lastSelectedConfigID
         end,
-        -- Switching loadout, as an addon sees it: the running config changes and,
-        -- for a loadout that keeps its own bars, the bars are swapped. A loadout
-        -- flagged `identical` answers NoChangesNecessary and commits nothing,
-        -- which is what the client does when its talents match the running
-        -- config. No events are fired here; a test that wants the deferred
-        -- capture can fire them.
-        LoadConfig = function(configID)
-            Wow.talents.loadCalls[#Wow.talents.loadCalls + 1] = configID
-            if Wow.talents.loadResult == 0 then
-                return 0, Wow.talents.changeError or "the client refused the switch"
-            end
-            local info = Wow.talents.configInfo[configID]
-            if info and info.identical then
-                return 1, nil -- Enum.LoadConfigResult.NoChangesNecessary
-            end
-            Wow.talents.activeConfigID = configID
-            if info and info.bars then
-                Wow.actionBar = info.bars
-            end
-            return Wow.talents.loadResult, nil
-        end,
     }
 
     _G.C_Traits = {
-        GenerateImportString = function()
-            return Wow.talents.importString
+        -- Takes a config ID, like the real one: a saved loadout that has been
+        -- applied serializes to the same string as the live config, which is how
+        -- the addon names the set it just captured. A loadout with no string of
+        -- its own has its own talents, so it does not match the live ones.
+        GenerateImportString = function(configID)
+            local perConfig = configID and Wow.talents.importStrings
+                and Wow.talents.importStrings[configID]
+            if perConfig then
+                return perConfig
+            end
+            if configID == nil or configID == Wow.talents.activeConfigID then
+                return Wow.talents.importString
+            end
+            return ("config:%d:%s"):format(configID, Wow.talents.importString)
         end,
         GetConfigInfo = function(configID)
             local info = Wow.talents.configInfo[configID]

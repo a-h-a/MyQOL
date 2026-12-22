@@ -1900,8 +1900,8 @@ check(unlisted:find("active now: config 99", 1, true)
     and unlisted:find("active config, not a saved loadout", 1, true)
     and unlisted:find("not in the list above", 1, true),
     "an active config outside the saved list is named", unlisted)
-check(unlisted:find("the running config is none of them", 1, true),
-    "the tail does not ask for a per-loadout capture the running config cannot show",
+check(unlisted:find("no set stored yet for: Dungeon, Raid", 1, true),
+    "the tail lists the loadouts that have no set yet, as a to-do rather than a warning",
     unlisted)
 Wow.talents.activeConfigID = 7
 Wow.talents.configInfo[99] = nil
@@ -2125,14 +2125,16 @@ check(flat.setKey == "dungeon" and flat.setName == "Dungeon",
 Wow.playerName = "Tester"
 Wow.actionBar = {}
 
+
 --------------------------------------------------------------------------
--- Alt sync: sweeping the loadouts
+-- Alt sync: which loadout owns the live talents
 --
--- Only the running config's bars can be read, so a set that is never loaded
--- cannot be captured. The sweep loads each saved loadout for a moment, captures
--- it, and puts the character back on the config it started from. Talents change
--- while it runs, so every reason to leave the client alone is a refusal up
--- front, and the signatures at the start and the end say the bars came back.
+-- The client reports the character's *base* config as the running one even after
+-- a loadout has been applied — measured live, GetActiveConfigID kept answering
+-- 25754 "Shadow" while the talent UI had M+, then Raid, applied. A loadout's
+-- talents are applied into that base config, so the config ID cannot say which
+-- loadout is in use. The talents can: an applied loadout serializes to the same
+-- import string as the live config.
 --------------------------------------------------------------------------
 
 local ns = freshLoad()
@@ -2140,170 +2142,71 @@ Wow.playerName = "Tester"
 Wow.playerClass = "HUNTER"
 Wow.actionBar = { [1] = { type = "spell", id = 133 } }
 Wow.talents = {
-    -- The character runs a *saved loadout*, which is what a sweep needs: measured
-    -- live, the client refuses to switch back to an unsaved working config and the
-    -- character is left on the last loadout visited.
-    activeConfigID = 7,
-    configIDs = { 7, 9, 11 },
+    -- The base config, always what GetActiveConfigID answers.
+    activeConfigID = 25754,
+    configIDs = { 9, 11 },
     configInfo = {
-        -- An unsaved working config: reachable by existing, not by loading.
-        [500] = {
-            name = "Beast Mastery", usesSharedActionBars = true,
-            bars = { [1] = { type = "spell", id = 133 } },
-        },
-        -- The loadout being run, with its own bars.
-        [7] = {
-            name = "Dungeon", usesSharedActionBars = false,
-            bars = { [1] = { type = "spell", id = 133 } },
-        },
-        -- A loadout that keeps a different set.
-        [9] = {
-            name = "Raid", usesSharedActionBars = false,
-            bars = { [1] = { type = "spell", id = 34026 } },
-        },
-        -- A loadout that shares the previous one's bars.
-        [11] = {
-            name = "Mythic", usesSharedActionBars = false,
-            bars = { [1] = { type = "spell", id = 34026 } },
-        },
+        [25754] = { name = "Shadow", usesSharedActionBars = false },
+        [9] = { name = "Raid", usesSharedActionBars = false },
+        [11] = { name = "M+", usesSharedActionBars = false },
     },
-    importString = string.rep("B", 105),
+    -- The working talents, which none of the saved loadouts holds yet.
+    importString = string.rep("W", 105),
+    importStrings = {
+        [9] = string.rep("R", 105),
+        [11] = string.rep("M", 105),
+    },
     serializationVersion = 2,
-    loadCalls = {},
-    loadResult = 3,
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
 ns.db.sync.bars = { 1, 2, 3 }
-
--- An alt must not switch the template character's talents.
-Wow.playerName = "Alt"
-Wow.clearMessages()
-ns.HandleCommand("sync sweep")
-check(Wow.output():find("only the HUNTER template sweeps its loadouts", 1, true),
-    "a non-owner cannot sweep", Wow.output())
-check(#Wow.talents.loadCalls == 0, "a refused sweep loads nothing", #Wow.talents.loadCalls)
-
-Wow.playerName = "Tester"
 ns.HandleCommand("sync template")
-check(setOf(ns.db, "HUNTER", 1, "dungeon") ~= nil,
-    "the template claims and captures the live working set")
 
--- An unsaved working config cannot be switched back to, so it is refused before
--- anything is touched rather than left behind after the walk.
-Wow.talents.activeConfigID = 500
-Wow.talents.loadCalls = {}
-Wow.clearMessages()
-ns.HandleCommand("sync sweep")
-local notASavedLoadout = Wow.output()
-check(notASavedLoadout:find("which is not a saved loadout", 1, true)
-    and notASavedLoadout:find("Activate a saved loadout", 1, true),
-    "a running config that is not a loadout cannot be swept", notASavedLoadout)
-check(#Wow.talents.loadCalls == 0,
-    "a sweep that cannot be undone loads nothing", #Wow.talents.loadCalls)
-Wow.talents.activeConfigID = 7
-Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+check(setOf(ns.db, "HUNTER", 1, "shadow") ~= nil,
+    "talents that match no loadout are filed under the working config",
+    setOf(ns.db, "HUNTER", 1, "shadow"))
 
-Wow.clearMessages()
-ns.HandleCommand("sync sweep")
-local planned = Wow.output()
-check(planned:find("2 loadout(s) to visit", 1, true),
-    "the sweep says how many loadouts it will visit", planned)
-check(planned:find('live set "Dungeon"', 1, true),
-    "the live set is captured before anything is switched", planned)
-
--- The sweep walks on a timer: one step per loadout, then the restore.
-local steps = 0
-while #Wow.timers > 0 and steps < 20 do
-    Wow.runTimers()
-    steps = steps + 1
-end
-
-local swept = Wow.output()
-check(#Wow.talents.loadCalls == 3, "each loadout is loaded once and the start config last",
-    #Wow.talents.loadCalls)
-check(Wow.talents.loadCalls[1] == 9 and Wow.talents.loadCalls[2] == 11,
-    "the loadouts the character is not on are visited in ID order",
-    tostring(Wow.talents.loadCalls[1]))
-check(Wow.talents.loadCalls[3] == 7,
-    "the loadout this character started on is restored last", Wow.talents.loadCalls[3])
-check(Wow.talents.activeConfigID == 7,
-    "the character ends up on the config it started on", Wow.talents.activeConfigID)
-check(Wow.actionBar[1] and Wow.actionBar[1].id == 133,
-    "the bars are back to the working set", Wow.actionBar[1] and Wow.actionBar[1].id)
-
-check(swept:find('set "Raid": 1 slots, sig', 1, true)
-    and swept:find("different bars, so this loadout keeps its own set", 1, true),
-    "a loadout with its own set is reported as different", swept)
-check(swept:find('set "Mythic": 1 slots, sig', 1, true)
-    and swept:find("same bars as the set before it", 1, true),
-    "a loadout that shares the previous one's bars is reported as the same", swept)
-check(swept:find('back on config 7, "Dungeon"', 1, true)
-    and swept:find("same bars", 1, true),
-    "the restore names the config and confirms the bars came back", swept)
-check(swept:find("3 set(s) captured", 1, true),
-    "the sweep counts the sets it stored", swept)
-
-check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
-    and setOf(ns.db, "HUNTER", 1, "mythic") ~= nil,
-    "every loadout the sweep visited is stored as its own set")
-check(setOf(ns.db, "HUNTER", 1, "raid").bars[1].id == 34026,
-    "a captured set holds that loadout's bars, not the working ones",
-    setOf(ns.db, "HUNTER", 1, "raid").bars[1].id)
-
--- Combat stops it before the first switch: nothing is half-done.
-Wow.talents.loadCalls = {}
-Wow.clearMessages()
-Wow.inCombat = true
-ns.HandleCommand("sync sweep")
-check(Wow.output():find("sweep refused: cannot switch loadouts in combat", 1, true),
-    "the sweep is refused in combat", Wow.output())
-check(#Wow.talents.loadCalls == 0, "a sweep refused in combat loads nothing", #Wow.talents.loadCalls)
-Wow.inCombat = false
-
--- A client that refuses the load must not leave the walk half-finished without
--- saying so, and the restore still runs.
-Wow.talents.loadCalls = {}
-Wow.talents.loadResult = 0
-Wow.talents.changeError = "You cannot change talents right now."
-Wow.clearMessages()
-ns.HandleCommand("sync sweep")
-steps = 0
-while #Wow.timers > 0 and steps < 20 do
-    Wow.runTimers()
-    steps = steps + 1
-end
-local refusedLoad = Wow.output()
-check(refusedLoad:find("You cannot change talents right now", 1, true),
-    "a refused load is reported with the client's own words", refusedLoad)
-check(Wow.talents.loadCalls[#Wow.talents.loadCalls] == 7,
-    "the restore is still attempted after a refused load",
-    Wow.talents.loadCalls[#Wow.talents.loadCalls])
-Wow.talents.loadResult = 3
-Wow.talents.changeError = nil
-
--- A loadout whose talents already match the running config answers
--- NoChangesNecessary and the client commits nothing, so the bars on screen are
--- still the previous set. Capturing there would file one layout twice under two
--- names, so the sweep says what it saw instead.
-Wow.talents.configInfo[9].identical = true
-ns.db.sync.templates["HUNTER"][1]["raid"] = nil
-Wow.talents.loadCalls = {}
-Wow.clearMessages()
-ns.HandleCommand("sync sweep")
-steps = 0
-while #Wow.timers > 0 and steps < 20 do
-    Wow.runTimers()
-    steps = steps + 1
-end
-local noChanges = Wow.output()
-check(noChanges:find("same talents as the running config", 1, true)
-    and noChanges:find("no set of its own to capture", 1, true),
-    "a loadout the client will not switch to is reported, not captured", noChanges)
-check(setOf(ns.db, "HUNTER", 1, "raid") == nil,
-    "no set is stored for a loadout the client never switched to",
+-- The Raid loadout applied: its talents are the live ones now, while the client
+-- still answers with the base config ID.
+Wow.talents.importString = string.rep("R", 105)
+ns.HandleCommand("sync save")
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
+    "a capture is filed under the loadout whose talents are live",
     setOf(ns.db, "HUNTER", 1, "raid"))
-Wow.talents.configInfo[9].identical = nil
+check(Wow.output():find('filed under set "Raid"', 1, true),
+    "the capture says which set it filed", Wow.output())
+check(setOf(ns.db, "HUNTER", 1, "shadow").bars ~= nil,
+    "the working set is untouched by the loadout's capture")
+
+-- Two loadouts can hold the same talents (a loadout saved from the live state is
+-- a copy). Without the talent UI's selection there is no answer, so the capture
+-- keeps the working config's name instead of guessing between them.
+Wow.talents.importStrings[11] = string.rep("R", 105)
+Wow.talents.lastSelectedConfigID = nil
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
+    and select(2, next(ns.db.sync.templates["HUNTER"][1])) ~= nil,
+    "an ambiguous match falls back to the working config's name")
+check(Wow.output():find('loadout "Shadow"', 1, true),
+    "the report names the working config when no loadout can be blamed", Wow.output())
+
+-- The selection settles it: the talent UI is the player's own answer.
+Wow.talents.lastSelectedConfigID = 11
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(Wow.output():find('filed under set "M+"', 1, true),
+    "the selected loadout wins when several hold the live talents", Wow.output())
+Wow.talents.lastSelectedConfigID = nil
+
+-- A loadout of another spec's talents never matches the live string, so the two
+-- sets stay apart.
+Wow.talents.importString = string.rep("W", 105)
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(Wow.output():find('filed under set "Shadow"', 1, true),
+    "back on the working talents the capture is filed under them again", Wow.output())
 
 Wow.playerName = "Tester"
 Wow.actionBar = {}

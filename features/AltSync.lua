@@ -254,15 +254,91 @@ local function IsSavedLoadout(configID)
     return false
 end
 
+local function ImportStringOf(configID)
+    local ok, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
+    if not ok or type(importString) ~= "string" or importString == ""
+        or Util.IsSecret(importString) then
+        return nil
+    end
+    return importString
+end
+
+-- Which saved loadout the live talents belong to.
+--
+-- The running config cannot answer this. Measured live on the priest: after a
+-- loadout was applied the client kept reporting `25754 "Shadow"` as the active
+-- config — the character's own base config — while the talent UI had `M+`, then
+-- `Raid`, selected and applied. Loading a loadout applies its talents *into* the
+-- base config, so every config ID question about "what am I running" is answered
+-- with the base config.
+--
+-- The talents answer it: a loadout that has been applied serializes to the same
+-- import string as the live config, and `GenerateImportString` takes any config
+-- ID. Several loadouts can hold the same talents (a loadout saved from the live
+-- state is a copy), so the one the talent UI has selected wins when it is among
+-- the matches; with no such answer, ambiguity is reported as "none of them"
+-- rather than guessed, and the capture keeps the base config's name.
+local function OwningLoadout(specID, liveString)
+    if not liveString then
+        return nil
+    end
+
+    local ok, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if not ok or type(configIDs) ~= "table" then
+        return nil
+    end
+
+    local matches = {}
+    for _, configID in ipairs(configIDs) do
+        if ImportStringOf(configID) == liveString then
+            matches[#matches + 1] = configID
+        end
+    end
+
+    if #matches == 0 then
+        return nil
+    end
+    if #matches == 1 then
+        return matches[1]
+    end
+
+    local selectedOk, selectedID = Call(C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID, specID)
+    if selectedOk then
+        for _, configID in ipairs(matches) do
+            if configID == selectedID then
+                return configID
+            end
+        end
+    end
+    return nil
+end
+
+-- What the character is running, as a loadout-shaped answer: the base config, or
+-- the saved loadout whose talents are the live ones. Everything that names a set
+-- or compares bar sets goes through this, so "which set am I looking at" is one
+-- answer rather than two that disagree.
 local function ActiveLoadout()
     local idOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not idOk or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
         return nil
     end
 
+    local specID = SpecInfo(CurrentSpec())
+    local liveString = ImportStringOf(configID)
+    local ownerID = specID and OwningLoadout(specID, liveString) or nil
+    if ownerID then
+        configID = ownerID
+    end
+
     local loadout = { configID = configID }
     local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
     if not infoOk or type(info) ~= "table" then
+        -- The client would not even name the config. That says nothing about
+        -- whether it is a loadout, so the stamp stays unknown (nil), which is the
+        -- answer that never refuses an apply.
+        if ownerID then
+            loadout.savedLoadout = true
+        end
         return loadout
     end
 
@@ -270,8 +346,9 @@ local function ActiveLoadout()
         loadout.name = info.name
     end
 
-    loadout.savedLoadout = IsSavedLoadout(configID)
-    if loadout.savedLoadout and not Util.IsSecret(info.usesSharedActionBars)
+    local saved = ownerID ~= nil or IsSavedLoadout(configID)
+    loadout.savedLoadout = saved
+    if saved and not Util.IsSecret(info.usesSharedActionBars)
         and type(info.usesSharedActionBars) == "boolean" then
         loadout.sharedBars = info.usesSharedActionBars
     end
@@ -352,11 +429,6 @@ end
 -- will not name the running config at all, which is also how a record written
 -- before sets existed is filed when it has no name to go on.
 local ACTIVE_SET = "active"
-
--- Set while a loadout sweep is loading configs itself. The sweep owns the
--- captures it makes: the deferred capture a talent update schedules would read
--- the bars before the client has swapped the new set in.
-local sweeping = false
 
 local function SetKeyOf(loadout)
     if type(loadout) == "table" and not Util.IsSecret(loadout.name)
@@ -676,7 +748,7 @@ local function BarLabel(page)
     return bar and bar.name or ("page %d"):format(page)
 end
 
--- Every synced slot, ascending, so a plan and a sweep walk the same list.
+-- Every synced slot, ascending, so a plan and a capture walk the same list.
 local function SyncedSlotList()
     local perBar = PerBar()
     local slots = {}
@@ -1057,7 +1129,7 @@ function Sync:Capture(source)
         return nil, "no bar slots read"
     end
 
-    -- The spec can change while the sweep runs; a record filed under the wrong
+    -- The spec can change while the bars are read; a record filed under the wrong
     -- spec would be applied to bars it never described.
     if CurrentSpec() ~= specIndex then
         return nil, "spec changed while capturing"
@@ -1217,20 +1289,13 @@ end
 
 -- A spec change or a loadout load is reported before the bars are swapped, so
 -- the capture waits for the client to settle; Capture() still re-checks the spec
--- it is writing. A sweep loads configs itself and captures at each step, so the
--- deferred capture stands aside while it runs.
+-- it is writing.
 local function WaitThenCapture(source)
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
         return
     end
-    if sweeping then
-        return
-    end
 
     C_Timer.After(SPEC_CAPTURE_DELAY, function()
-        if sweeping then
-            return
-        end
         RememberCurrentSpec()
         CaptureIfOwner(source)
     end)
@@ -2364,309 +2429,6 @@ local function Undo()
     ApplyRecord(before, ("alt sync undo: bars as they were %s"):format(
         DescribeAge(snapshot.at)), { remember = false })
 end
-
---------------------------------------------------------------------------
--- Sweeping the loadouts
---
--- Only the running config's bars can be read, so a set that is never loaded
--- cannot be captured: filling a set means running it for a moment. The sweep does
--- that for the template character — capture what is live, load each saved loadout
--- of the spec, capture that, and put the character back on the config it started
--- from. Talents change while it runs (free in retail, and restored), and the
--- signature printed at the start and at the end is the check that the bars came
--- back unchanged.
---
--- It is a deliberate command, never automatic: it changes the character's talents
--- and bars for a few seconds, and a feature that does that unasked is the kind of
--- thing that gets an addon deleted.
---------------------------------------------------------------------------
-
-local function ConfigLabel(configID)
-    local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
-    local name = infoOk and type(info) == "table" and not Util.IsSecret(info.name)
-        and type(info.name) == "string" and info.name ~= "" and info.name or nil
-    return ("config %s%s"):format(Describe(configID), name and (", \"" .. name .. "\"") or "")
-end
-
--- The signature over the synced slots only, so "did the bars change" is a
--- comparison of two short strings. Same question `/mq sync slots` answers.
-local function LiveSignature()
-    local bars = {}
-    for _, slot in ipairs(SyncedSlotList()) do
-        bars[slot] = ReadSlotAction(slot)
-    end
-    return Signature(bars)
-end
-
-local function LoadConfigByID(configID)
-    local ok, result, changeError = Call(C_ClassTalents and C_ClassTalents.LoadConfig, configID, true)
-    if not ok then
-        return false, "this client cannot load a talent config (C_ClassTalents.LoadConfig)"
-    end
-    if result == 0 then -- Enum.LoadConfigResult.Error
-        return false, (changeError and tostring(changeError)) or "the client refused the switch"
-    end
-    return true, nil, result
-end
-
--- Enum.LoadConfigResult: the client answers NoChangesNecessary when the loadout's
--- talents already match the running config, and then it commits nothing — no
--- talent change, and nothing to say the bars were swapped either. That is worth
--- its own line: it is the read that tells the player their loadouts do not
--- actually differ, rather than leaving an empty step in the report.
-local LOAD_NO_CHANGES = 1
-
-local SWEEP_POLL = 0.5
-local SWEEP_TIMEOUT = 10
-
--- The client commits a loaded loadout asynchronously: the talent UI animates it,
--- and the spells land seconds later. Measured live, a switch was still in flight
--- after a two-second delay and its talent change arrived around four. Waiting for
--- the result instead of sleeping a fixed time is what turns that into a read.
-local function WaitUntil(done, seconds, onFinished)
-    local attempts = math.max(1, math.floor(seconds / SWEEP_POLL))
-
-    local function tick(remaining)
-        if done() then
-            return onFinished(true)
-        end
-        if remaining <= 0 then
-            return onFinished(false)
-        end
-        C_Timer.After(SWEEP_POLL, function()
-            tick(remaining - 1)
-        end)
-    end
-
-    tick(attempts)
-end
-
--- Why a sweep must not run at all. Switching talents is a real write to the
--- character, so every reason to leave the client alone is a refusal up front
--- rather than a half-finished walk through the loadouts.
-local function SweepRefusal(classFile)
-    if not IsOwner(classFile) then
-        return ("only the %s template sweeps its loadouts; /mq sync template here to take it over"):format(
-            classFile)
-    end
-    if InCombatLockdown and InCombatLockdown() then
-        return "cannot switch loadouts in combat"
-    end
-
-    local pageProblem = MainBarPageBlocker()
-    if pageProblem then
-        return "cannot read the bars while " .. pageProblem
-    end
-
-    local barHoldingAddon = BarHoldingAddon()
-    if barHoldingAddon then
-        return ("%s holds its own copy of the bars, so the live slots would say nothing about a loadout"):format(
-            barHoldingAddon)
-    end
-
-    local changeOk, canChange, _, changeError = Call(C_ClassTalents and C_ClassTalents.CanChangeTalents)
-    if changeOk and canChange == false then
-        return "the client says talents cannot be changed now"
-            .. (changeError and (": " .. tostring(changeError)) or "")
-    end
-
-    if type(C_ClassTalents) ~= "table" or type(C_ClassTalents.LoadConfig) ~= "function" then
-        return "this client cannot switch loadouts (C_ClassTalents.LoadConfig)"
-    end
-    if type(C_ClassTalents.GetConfigIDsBySpecID) ~= "function" then
-        return "this client cannot list talent loadouts (C_ClassTalents.GetConfigIDsBySpecID)"
-    end
-    return nil
-end
-
-local function SweepLoadouts()
-    local db = Db()
-    local classFile = ClassFile()
-    local specIndex = CurrentSpec()
-    if not db or not classFile or not specIndex then
-        ns:Print("cannot identify this character")
-        return
-    end
-    if sweeping then
-        ns:Print("a sweep is already running")
-        return
-    end
-    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
-        ns:Print("this client cannot schedule the sweep (C_Timer.After)")
-        return
-    end
-
-    local refusal = SweepRefusal(classFile)
-    if refusal then
-        ns:Print("sweep refused: " .. refusal)
-        return
-    end
-
-    local specID = SpecInfo(specIndex)
-    local idsOk, configIDs = Call(C_ClassTalents.GetConfigIDsBySpecID, specID)
-    if not idsOk or type(configIDs) ~= "table" then
-        ns:Print("this client cannot list talent loadouts (C_ClassTalents.GetConfigIDsBySpecID)")
-        return
-    end
-
-    -- The config to come back to. It is often not a saved loadout at all, which
-    -- is the normal state of a character — and the client cannot switch back to
-    -- one: measured live, LoadConfig on the unsaved working config answered Error,
-    -- and the character was left on the last loadout the sweep had visited, with
-    -- that loadout's talents committed. A running config that is not a saved
-    -- loadout is therefore a refusal, not a risk to take.
-    local activeOk, startID = Call(C_ClassTalents.GetActiveConfigID)
-    if not activeOk or Util.IsSecret(startID) or type(startID) ~= "number" or startID <= 0 then
-        ns:Print("cannot read the config this character is running, so there is nothing to switch back to")
-        return
-    end
-
-    local savedStart = IsSavedLoadout(startID)
-    if savedStart == false then
-        ns:Print(("sweep refused: this character is running %s, which is not a saved loadout, and the client cannot switch back to an unsaved config. Activate a saved loadout in the talent UI (or save this layout as one) and sweep again"):format(
-            ConfigLabel(startID)))
-        return
-    end
-    if savedStart ~= true then
-        ns:Print("sweep refused: this client cannot say whether the running config is a saved loadout")
-        return
-    end
-
-    local ids = {}
-    for _, configID in ipairs(configIDs) do
-        if type(configID) == "number" and configID > 0 and configID ~= startID then
-            ids[#ids + 1] = configID
-        end
-    end
-    table.sort(ids)
-
-    if #ids == 0 then
-        ns:Print(("sweep: no other saved loadout for %s spec %s; the live bars are the only set"):format(
-            classFile, Describe(specIndex)))
-        return
-    end
-
-    local state = { ids = ids, index = 1, startID = startID, previous = nil }
-    sweeping = true
-
-    ns:Print(("sweep: %s spec %s, %d loadout(s) to visit; the live bars are captured first and %s is restored at the end"):format(
-        classFile, Describe(specIndex), #ids, ConfigLabel(startID)))
-
-    local finish, visit
-
-    -- Restoring is unconditional: whatever went wrong, the character goes back to
-    -- the config it was running, and the wait is for the client to finish the
-    -- switch rather than for a fixed delay. The signature says whether the bars
-    -- survived it.
-    finish = function(failure)
-        ns:Print(("  switching back to %s"):format(ConfigLabel(state.startID)))
-        local loaded, reason = LoadConfigByID(state.startID)
-        if not loaded then
-            sweeping = false
-            ns:Print(("  |cffff5555could not switch back: %s; pick %s in the talent UI and check the bars|r"):format(
-                reason, ConfigLabel(state.startID)))
-            return
-        end
-
-        WaitUntil(function()
-            local ok, activeID = Call(C_ClassTalents.GetActiveConfigID)
-            if ok and activeID == state.startID then
-                return true
-            end
-            return LiveSignature() == state.startSignature
-        end, SWEEP_TIMEOUT, function(back)
-            sweeping = false
-            local now = LiveSignature()
-            if not back then
-                ns:Print(("  |cffff5555the client did not get back to %s within %d s; pick it in the talent UI and check the bars|r"):format(
-                    ConfigLabel(state.startID), SWEEP_TIMEOUT))
-                return
-            end
-            ns:Print(("  back on %s: sig %s (%s at the start)%s"):format(
-                ConfigLabel(state.startID), now, state.startSignature,
-                now == state.startSignature and " - same bars" or " - |cffff5555the bars differ, check them|r"))
-            if failure then
-                ns:Print("  sweep stopped: " .. failure)
-            else
-                ns:Print(("  sweep done: %d set(s) captured"):format(state.captured or 0))
-            end
-        end)
-    end
-
-    visit = function()
-        local configID = state.ids[state.index]
-        if not configID then
-            return finish(nil)
-        end
-        state.index = state.index + 1
-
-        if InCombatLockdown and InCombatLockdown() then
-            return finish("combat started")
-        end
-
-        local before = LiveSignature()
-        local loaded, reason, result = LoadConfigByID(configID)
-        if not loaded then
-            ns:Print(("  %s: %s"):format(ConfigLabel(configID), reason))
-            return visit()
-        end
-
-        -- Wait for the client to finish the load. Two signals, because the
-        -- answers differ per case: the running config ID becomes the loadout, or
-        -- the live bars changed. A loadout whose talents match the running config
-        -- gets a shorter wait — it answered NoChangesNecessary, so the only thing
-        -- that could still happen is a bar swap.
-        local seconds = (result == LOAD_NO_CHANGES) and (SWEEP_POLL * 4) or SWEEP_TIMEOUT
-        WaitUntil(function()
-            local activeOk, activeID = Call(C_ClassTalents.GetActiveConfigID)
-            return (activeOk and activeID == configID) or LiveSignature() ~= before
-        end, seconds, function(switched)
-            if not switched then
-                ns:Print(("  %s: %s"):format(ConfigLabel(configID),
-                    result == LOAD_NO_CHANGES
-                        and "same talents as the running config, so the client committed nothing and the bars did not change - this loadout has no set of its own to capture"
-                        or ("the client did not finish the switch within %d s, so there is nothing to read"):format(
-                            SWEEP_TIMEOUT)))
-                return visit()
-            end
-
-            local record, message = Sync:Capture("sweep")
-            if not record then
-                ns:Print(("  %s: capture refused: %s"):format(ConfigLabel(configID), tostring(message)))
-                return visit()
-            end
-
-            local signature = record.signature or LiveSignature()
-            local compared = ""
-            if state.previous then
-                compared = (signature == state.previous)
-                    and " - same bars as the set before it, so this loadout shares them"
-                    or " - different bars, so this loadout keeps its own set"
-            end
-            state.previous = signature
-            state.captured = (state.captured or 0) + 1
-            ns:Print(("  %s: %d slots, sig %s%s"):format(
-                SetLabel(record, record.setKey), record.filled or 0, signature, compared))
-            visit()
-        end)
-    end
-
-    -- The live set first: it is the one the player actually fights with, and it is
-    -- stored before anything is switched, so a refused switch cannot cost it.
-    local record, message = Sync:Capture("sweep")
-    if record then
-        state.previous = record.signature or LiveSignature()
-        state.captured = 1
-        ns:Print(("  live %s: %d slots, sig %s"):format(
-            SetLabel(record, record.setKey), record.filled or 0, state.previous))
-    else
-        ns:Print("  the live bars could not be captured: " .. tostring(message))
-    end
-    state.startSignature = state.previous or LiveSignature()
-
-    visit()
-end
-
 -- Which rows a template covers. Asked for in bar numbers, because that is what
 -- Edit Mode shows and what the player is looking at; stored as action pages,
 -- because that is what the client answers.
@@ -2923,22 +2685,39 @@ function Sync:Loadouts()
     ns:Print(("  selected saved loadout: %s"):format(
         selectedID and ("config %d"):format(selectedID) or "|cffffaa00none|r"))
 
-    -- The running config is usually *not* one of these: saving a loadout makes a
-    -- copy, and the copy only becomes the running config when it is loaded and
-    -- the talents actually differ (an identical loadout answers
-    -- Enum.LoadConfigResult.NoChangesNecessary and commits nothing). Saying
-    -- "activate each of those" in that state would send the player hunting for a
-    -- difference that cannot appear, so the two cases are worded apart.
-    local onSavedLoadout = type(active) == "table" and active.savedLoadout == true
-    if ownBars > 0 and onSavedLoadout then
-        ns:Print(("  %d of %d saved loadout(s) keep their own bars, and one of them is running; a capture covers the live set only, so switch and save once per set"):format(
-            ownBars, #configIDs))
-    elseif ownBars > 0 then
-        ns:Print(("  %d of %d saved loadout(s) keep their own bars, but the running config is none of them; a capture records whichever set is live, and /mq sync slots prints its signature"):format(
+    if ownBars > 0 then
+        ns:Print(("  %d of %d saved loadout(s) keep their own bars, so playing one swaps its own set in; a capture records whichever set is live"):format(
             ownBars, #configIDs))
     else
         ns:Print(("  every saved loadout shares the spec's one bar set (%d shared); nothing to capture twice"):format(
             sharedBars))
+    end
+
+    -- Which loadouts have no set stored yet. Playing one is what captures it, so
+    -- this is the to-do list rather than a warning, and it is the honest way to
+    -- show what a switch would add.
+    local _, storedKeys = StoredSets(Db(), ClassFile(), specIndex)
+    local missing = {}
+    for _, configID in ipairs(configIDs) do
+        local infoOk, info = Call(C_Traits.GetConfigInfo, configID)
+        local name = infoOk and type(info) == "table" and not Util.IsSecret(info.name)
+            and type(info.name) == "string" and info.name ~= "" and info.name or nil
+        if name then
+            local stored = false
+            for _, key in ipairs(storedKeys or {}) do
+                if key == name:lower() then
+                    stored = true
+                    break
+                end
+            end
+            if not stored then
+                missing[#missing + 1] = name
+            end
+        end
+    end
+    if #missing > 0 then
+        ns:Print(("  no set stored yet for: %s - play each one and its bars are captured"):format(
+            table.concat(missing, ", ")))
     end
 end
 
@@ -2949,7 +2728,6 @@ local HELP = {
     "show                 - what is stored for this class, by set, and how old",
     "diff [set]           - what apply would change on this character",
     "apply [set]          - put this class's template on this character",
-    "sweep                - on the template: capture the live bars, then load each saved loadout, capture it, and switch back",
     "undo                 - put back the bars the last apply replaced",
     "follow               - toggle applying the template on login",
     "roles                - where each template puts its interrupt",
@@ -3012,8 +2790,6 @@ ns:NewFeature({
                 Sync:Diff(restOfLine)
             elseif verb == "apply" then
                 ApplyTemplate(restOfLine)
-            elseif verb == "sweep" then
-                SweepLoadouts()
             elseif verb == "undo" then
                 Undo()
             elseif verb == "follow" then

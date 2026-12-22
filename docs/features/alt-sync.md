@@ -48,9 +48,15 @@ only thing an alt can match: config IDs are per character, and the alt's own
 loadouts have their own. The ordinary working copy has a name too (the spec name,
 live: `25754 "Shadow"`), so the same key is produced on both characters when both
 are simply playing their spec; `active` is only used when the client refuses to
-name the running config at all. Renaming a saved loadout keeps its set: the
-config ID is the identity, so a record that already describes that config is
-moved to the new name instead of a second set appearing.
+name the running config at all.
+
+Which config that is comes from the **talents**, not from the config ID: the
+client reports the character's base config as the running one even while a loadout
+is applied, so `GenerateImportString` for each saved loadout is compared with the
+live string and the match names the set (see the decisions section for the live
+evidence). Renaming a saved loadout keeps its set: the config ID is the identity,
+so a record that already describes that config is moved to the new name instead of
+a second set appearing.
 
 `/mq sync show` lists every set of every spec by name; `apply` and `diff` take an
 optional set name (`/mq sync apply raid`). Without a name they resolve, in order:
@@ -103,48 +109,45 @@ rewrites bars unprompted on every alt is the kind of thing that gets an addon
 deleted after one surprise, so the default is off and the opt-in is stored per
 character. The template owner never follows its own template.
 
-**Switching loadouts is done by the sweep, on demand only.** `C_ClassTalents.LoadConfig(configID, true)`
-loads a loadout the way the talent UI does, so a set that is not running can be
-read for a moment and captured (`/mq sync sweep`). It is never automatic: it
-changes the character's talents and bars for a few seconds each. Refusals come
-first and cover what would make the walk pointless or unsafe — not the template
-owner, combat, a vehicle/override/shapeshift/bonus bar, another bar-holding
-addon, or a client that says talents cannot be changed.
+**The addon never switches talents, and that is now a rule with evidence.** The
+first attempt did: `/mq sync sweep` called `C_ClassTalents.LoadConfig` to walk the
+saved loadouts and capture each set. Two live runs killed it:
 
-**The character must be running a saved loadout, and that is not a detail.** The
-client only loads configs from `GetConfigIDsBySpecID`; the unsaved working config
-a character normally runs is not one of them, so `LoadConfig` on it answers
-`Error` and there is no way back. Measured live on the first run (14:40, priest
-the template character): the sweep visited two loadouts, could not restore the
-working config `25754 "Shadow"`, and left the character on the last loadout it
-visited — its talents committed seconds later (`You have unlearned [Dominate
-Mind]`, `You have learned a new spell: [Purify Disease]`). The sweep now refuses
-up front when the running config is not a saved loadout, naming it and saying to
-activate one first.
+- The client reports the character's **base** config as the running one even
+  after a loadout is applied. `GetActiveConfigID` answered `25754 "Shadow"` while
+  the talent UI had `M+`, then `Raid`, applied — applying a loadout writes its
+  talents *into* the base config.
+- `LoadConfig` on that base config answers `Error`, because the client only loads
+  configs from `GetConfigIDsBySpecID`. So the sweep had no way back: the first run
+  left the priest on the last loadout it visited and committed that loadout's
+  talents seconds later (`You have unlearned [Dominate Mind]`).
 
-**The wait is a poll, not a delay.** The same run showed a switch still in flight
-two seconds after `LoadConfig` returned, with the talent change landing around
-four. The sweep now polls the running config ID and the synced-bars signature
-every half second (up to ten) and captures only after one of them shows the
-switch landed; a loadout that answers `NoChangesNecessary` gets a shorter wait,
-because nothing is being committed. The restore is polled the same way, and the
-signature printed at the start and at the end is the comparison that says the bars
-came back. If the client refuses a load, the sweep says so in the client's own
-words and carries on, since a loadout that cannot load is not a reason to abandon
-the ones that can.
+Switching talents to read a second set therefore costs the player their talents
+when anything goes wrong, for a convenience that the normal play pattern already
+provides. The command is gone.
 
-Two more things worth knowing: a loadout whose bars are identical to the previous
-one is reported as *sharing* them (nothing new to store), and a set captured on a
-loadout that keeps its own bars is stamped as such, so `/mq sync apply` only puts
-it on an alt that runs a matching own-bars loadout — which is the loadout-mismatch
-guard doing its job.
+**A set is named by the loadout whose talents are live.** Since the config ID
+cannot answer "which loadout am I running", the talents do: an applied loadout
+serializes to the same import string as the live config, and
+`C_Traits.GenerateImportString(configID)` takes any config ID. On each capture the
+addon compares the live string with every saved loadout of the spec:
 
-A loadout whose talents already match the running config makes the client answer
-`Enum.LoadConfigResult.NoChangesNecessary` and commit nothing, so the bars on
-screen never became that loadout's. The sweep reports that instead of capturing
-the previous set under a new name. A loadout saved from the live state is exactly
-that case — the live `M+` loadout answered it — so the report is the honest answer
-to "do my loadouts hold different bars at all".
+- one loadout matches → the capture is filed under that loadout's name, and the
+  record stamps its config ID and bar-set flag;
+- several match (a loadout saved from the live state is a copy) → the loadout the
+  talent UI has selected wins, because that is the player's own answer;
+- none match, or the match is ambiguous with no selection → the capture keeps the
+  base config's name, which is the working set.
+
+The consequence for the player is the flow they already have: switch loadout the
+way you normally play, and each switch captures that loadout's set. Nothing needs
+to be scheduled, entered, or restored. A loadout whose talents are identical to
+another's cannot be told apart by talents alone — those two share one set as far
+as this data can say, and the selection is what separates them.
+
+A set captured on a loadout that keeps its own bars is stamped as such, so
+`/mq sync apply` only puts it on an alt that runs a matching own-bars loadout —
+which is the loadout-mismatch guard doing its job.
 
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
@@ -301,7 +304,6 @@ these two options gets picked:
 | `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, stale marker |
 | `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
 | `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
-| `/mq sync sweep` | on the template: capture the live bars, then load each saved loadout of the spec, capture it, and switch back to the config it started on |
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
@@ -314,12 +316,12 @@ these two options gets picked:
 Switching talent loadout is what switches the bars, so the template character is
 where the sets are made and the alt is where one is chosen:
 
-1. **Template character: `/mq sync sweep`.** It captures the bars that are live
-   right now, then loads each saved loadout of the spec for a moment (about two
-   seconds each), captures the bars it swapped in, and puts the character back on
-   the config it started on. The loadout load also fires `PLAYER_TALENT_UPDATE`,
-   so switching one by hand in the talent UI does the same thing one set at a
-   time — a set that is never loaded cannot be read, so it cannot be stored.
+1. **Template character: play the way you already do.** Switching talent loadout
+   is what switches the bars, and it fires `PLAYER_TALENT_UPDATE`; a couple of
+   seconds later the capture files the bars under the loadout whose talents are
+   live. A set that is never loaded cannot be read, so it cannot be stored — and
+   the addon does not switch loadouts itself (see the decisions above: the client
+   reports the base config, and cannot be switched back to it).
 2. **`/mq sync show`** lists them: `spec 3 (ID 258), set "Dungeon": 30 slots sig
    ...`, `spec 3 (ID 258), set "Raid": 28 slots sig ...`.
 3. **Alt: load the loadout whose bars you want** (the same loadout the template's
@@ -428,10 +430,10 @@ and the report says so.
 Capture refuses rather than storing something wrong, and every refusal is a
 message the player sees:
 
-- in combat (bars can come back secret, and the sweep is not atomic);
+- in combat (bars can come back secret, and a read is not atomic);
 - if **any** slot is secret — a partial template is worse than none;
 - if no slot is filled, or the character cannot be identified;
-- if the spec changes between the start and end of the sweep;
+- if the spec changes between the start and end of the read;
 - while the main bar is pointed at another page: a vehicle, an override bar, a
   druid form (temp shapeshift) or a bonus bar makes slots 1-12 hold *that* page,
   so they would be filed as row 1;
@@ -552,13 +554,13 @@ Never run in game, so treat as unproven:
   (`PLAYER_TALENT_UPDATE`), a renamed loadout keeping its set, and the bare
   `apply` that resolves through the live loadout name. All offline-tested only.
   Everything verified above ran with a single set per spec.
-- **The loadout sweep** (`/mq sync sweep`): whether `C_ClassTalents.LoadConfig`
-  from an addon really swaps a private bar set in, how long the client needs
-  before the bars are readable, and whether restoring the starting config brings
-  the original bars back. The command prints the signatures that answer all
-  three; the run has not happened yet.
-  **Do it out of combat and not in a group encounter** the first time: the
-  character's talents change while it walks through the loadouts.
+- **Set attribution by talents**: that a loadout applied in the talent UI makes
+  the next capture name that loadout. `/mq sync show` is the read: the set name
+  should change from the base config's name to the loadout's when you switch, and
+  the capture line says `filed under set "..."`. Offline-tested only.
+- **Whether a loadout that keeps its own bars really swaps a different set in**:
+  switch to it, run `/mq sync slots` and compare the `synced bars signature` with
+  the working set's. Two different signatures means private sets are real.
 
 ### Still to check in-game
 
@@ -774,8 +776,28 @@ Three findings, each of which changed the code:
    lines are that loadout's talents being committed after the sweep had given up.
    The sweep now refuses unless the running config is a saved loadout.
 
-Still unproven after this run: that a sweep on a saved-start config walks,
-captures and returns cleanly; that a private bar set really swaps in for a loadout
-that has one; and how long the client needs on a good connection (10 s timeout,
-0.5 s poll). The next run should start with the working layout *saved as a
-loadout* and active.
+The fix for (3) was a refusal: the sweep would only run when the running config
+was a saved loadout. The owner then changed loadout in the talent UI and got the
+same refusal at 15:22: `this character is running config 25754, "Shadow", which is
+not a saved loadout`. That settled it — `GetActiveConfigID` is the character's
+**base** config and stays that way after a loadout is applied, because the loadout's
+talents are written into it. There is no saved-start state to sweep from, so no
+guard could make the sweep safe. It was removed, and the addon no longer switches
+talents at all.
+
+What replaced it: the capture works out *which* loadout is live from the talents
+(`GenerateImportString` per config, compared with the live string). Switching a
+loadout in the talent UI — normal play, nothing extra to run — is therefore enough
+to file that loadout's set under its own name.
+
+Lessons worth keeping:
+
+- **A config ID is not a state.** Three IDs are in play at once (base config,
+  selected loadout, each saved loadout) and only the talents say which one the
+  player is running.
+- **An API that reports an error is not a permission to ignore it.**
+  `LoadConfig(25754)` answered `Error` and the sweep carried on to the restore
+  anyway, which is what left the character on the wrong talents. A refusal that
+  cannot be undone must be checked before anything is written, not after.
+- **The player's own actions are the safest trigger.** Playing the loadout you
+  want to sync is free, reversible, and needs no API the client restricts.
