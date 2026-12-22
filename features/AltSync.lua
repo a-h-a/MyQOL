@@ -297,6 +297,29 @@ local function ConfigMeta(configID)
     return name, shared, true
 end
 
+-- The saved loadout the talent UI treats as current, or nil.
+--
+-- `C_ClassTalents.GetLastSelectedSavedConfigID(specID)` is what Blizzard itself
+-- reads to decide which loadout the talent frame shows as selected
+-- (`Blizzard_ClassTalentsFrame.lua:254`, on SELECTED_LOADOUT_CHANGED), and on
+-- login the frame *loads* it (`SetSelectedSavedConfigID` → `LoadConfigInternal`
+-- unless `skipLoad`). So it is the loadout the client re-applies, which is closer
+-- to "which bar set is on screen" than the talent points are. It is still a
+-- preference, not a proof: editing talents after applying a loadout leaves it in
+-- place, and Blizzard guards it for staleness (a deleted loadout, or the base
+-- config stored as the selection) before using it.
+local function SelectedSavedConfigID(specID)
+    if type(specID) ~= "number" or specID <= 0 then
+        return nil
+    end
+
+    local ok, configID = Call(C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID, specID)
+    if not ok or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
+        return nil
+    end
+    return configID
+end
+
 local function ImportStringOf(configID)
     local ok, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
     if not ok or type(importString) ~= "string" or importString == ""
@@ -360,6 +383,18 @@ end
 -- the saved loadout whose talents are the live ones. Everything that names a set
 -- or compares bar sets goes through this, so "which set am I looking at" is one
 -- answer rather than two that disagree.
+--
+-- Two signals, in this order, because they answer different questions:
+--
+--   * the talents say whether a loadout *is* what you are running: exact, but any
+--     hand edit afterwards breaks the match while the bars stay where they were;
+--   * the talent UI's selection says which loadout the client applied, so it
+--     survives those edits. It is a preference rather than a proof, so it is used
+--     only as a fallback and the stamp says so (`bySelection`).
+--
+-- The bars are what this feature copies, and a bar set follows the loadout that
+-- was applied, not the exact talent points — which is why the second signal is
+-- worth having at all.
 local function ActiveLoadout()
     local idOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not idOk or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
@@ -369,11 +404,25 @@ local function ActiveLoadout()
     local specID = CurrentSpecID()
     local liveString = ImportStringOf(configID)
     local ownerID = specID and OwningLoadout(specID, liveString) or nil
+
+    local bySelection = false
+    if not ownerID and specID then
+        local selectedID = SelectedSavedConfigID(specID)
+        if selectedID and IsSavedLoadout(selectedID) then
+            ownerID = selectedID
+            bySelection = true
+        end
+    end
+
     if ownerID then
         configID = ownerID
     end
 
     local loadout = { configID = configID }
+    if bySelection then
+        loadout.bySelection = true
+    end
+
     local name, shared, known = ConfigMeta(configID)
     if not known then
         -- The client would not even name the config. That says nothing about
@@ -411,7 +460,13 @@ local function DescribeLoadout(loadout)
     if type(loadout.sharedBars) ~= "boolean" then
         return name .. " (bar set unknown)"
     end
-    return name .. (loadout.sharedBars and " (shared bars)" or " (own bars)")
+    local bars = loadout.sharedBars and " (shared bars)" or " (own bars)"
+    if loadout.bySelection then
+        -- Named by the talent UI's selection rather than by the talents, so the
+        -- reader knows which of the two answers this line stands on.
+        return name .. bars .. ", selected in the talent UI"
+    end
+    return name .. bars
 
 end
 
@@ -2681,13 +2736,11 @@ function Sync:Loadouts()
     end
     local liveString = runningID and ImportStringOf(runningID) or nil
     -- Two answers, and they are not the same question: GetActiveConfigID is the
-    -- config the character is running, GetLastSelectedSavedConfigID is the saved
-    -- loadout the talent UI had selected for this spec. Printing both, next to
-    -- every loadout's ID, is what turns "which set am I looking at" into a read.
-    local selectedOk, selectedID = Call(C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID, specID)
-    if not selectedOk or Util.IsSecret(selectedID) or type(selectedID) ~= "number" or selectedID <= 0 then
-        selectedID = nil
-    end
+    -- config the character is running (always its base config), the selection is
+    -- the saved loadout the talent UI applied and re-applies on login. Printing
+    -- both, next to every loadout's ID, is what turns "which set am I looking at"
+    -- into a read.
+    local selectedID = SelectedSavedConfigID(specID)
 
     if type(configIDs) ~= "table" or #configIDs == 0 then
         ns:Print(("spec %s (%s): no saved loadouts, just the one being edited"):format(

@@ -1856,6 +1856,7 @@ Wow.talents = {
         [9] = { name = "Raid", usesSharedActionBars = false },
     },
     importString = string.rep("B", 105),
+    importStrings = {},
     serializationVersion = 2,
 }
 Wow.fire("ADDON_LOADED", "MyQol")
@@ -1970,6 +1971,42 @@ check(unreadable:find("the live talents are not readable", 1, true),
 check(not unreadable:find("talents differ", 1, true),
     "no loadout is called different when the live string is unknown", unreadable)
 Wow.talents.importString = string.rep("B", 105)
+
+-- Applied a loadout, then edited a talent: the live talents are nobody's, but the
+-- bars are still Raid's own set, because a bar set follows the loadout the client
+-- applied. The talent UI's selection is that loadout (Blizzard re-applies it on
+-- login), so it names the set - and the label says which answer it stands on.
+-- (Scoped: the main chunk is at Lua 5.1's 200-local limit.)
+do
+Wow.talents.configInfo[99] = { name = "Edited", usesSharedActionBars = false }
+Wow.talents.activeConfigID = 99
+Wow.talents.importString = string.rep("E", 105)
+Wow.talents.importStrings[9] = string.rep("R", 105)
+Wow.talents.lastSelectedConfigID = 9
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local edited = Wow.output()
+check(edited:find("2. Raid [9] |cff66ccff(active)|r - |cffffaa00own bars|r, talents differ", 1, true),
+    "an edited talent set is attributed to the loadout the talent UI applied", edited)
+check(edited:find('active now: config 9, "Raid" (own bars), selected in the talent UI', 1, true),
+    "the stamp says the selection named the set, not the talents", edited)
+
+-- And a capture files under that loadout instead of inventing a third set for an
+-- edit the player made on top of it.
+ns.HandleCommand("sync save")
+check(Wow.output():find('loadout "Raid"', 1, true),
+    "a capture after an edit is filed under the applied loadout", Wow.output())
+local editedRecord = setOf(ns.db, "HUNTER", 1, "raid")
+check(editedRecord and editedRecord.loadout and editedRecord.loadout.bySelection == true,
+    "the record marks that the selection named the set, not the talents",
+    editedRecord and editedRecord.loadout and tostring(editedRecord.loadout.bySelection))
+end
+
+Wow.talents.activeConfigID = 7
+Wow.talents.configInfo[99] = nil
+Wow.talents.importStrings = {}
+Wow.talents.importString = string.rep("B", 105)
+Wow.talents.lastSelectedConfigID = nil
 
 ns.HandleCommand("sync save")
 check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),

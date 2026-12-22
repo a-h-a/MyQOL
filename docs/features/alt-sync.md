@@ -136,8 +136,23 @@ addon compares the live string with every saved loadout of the spec:
   record stamps its config ID and bar-set flag;
 - several match (a loadout saved from the live state is a copy) → the loadout the
   talent UI has selected wins, because that is the player's own answer;
-- none match, or the match is ambiguous with no selection → the capture keeps the
-  base config's name, which is the working set.
+- none match → the loadout the talent UI has *selected* names the set
+  (`C_ClassTalents.GetLastSelectedSavedConfigID`), because a bar set follows the
+  loadout the client applied and survives talent edits made afterwards; the stamp
+  records `bySelection` so the label reads `(own bars), selected in the talent UI`
+  rather than claiming a talent match;
+- neither answers (no selection, or a selection that is not a saved loadout) → the
+  capture keeps the base config's name, which is the working set.
+
+The selection is a persisted preference, not a proof, and Blizzard treats it the
+same way: `ClassTalentsFrameMixin:CheckSetSelectedConfigID`
+(`Blizzard_ClassTalentsFrame.lua:234`) reads it, discards it when it is no longer
+a valid config ("this can happen due to loadout deletion, or base spec config
+being saved as last selected"), and otherwise hands it to
+`SetSelectedSavedConfigID`, which *loads* it on login (unless `skipLoad`). So it
+is the loadout the client re-applies, which is why it answers "which bars are on
+screen" better than the talent points do — the points stop matching the moment a
+node is changed by hand.
 
 The consequence for the player is the flow they already have: switch loadout the
 way you normally play, and each switch captures that loadout's set. Nothing needs
