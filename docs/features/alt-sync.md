@@ -881,3 +881,39 @@ and the logout capture would use, decided by the same `SetKeyOf` they call, with
 `(named by the talent UI selection, because the live talents differ)` appended
 when the fallback is what named it. One line, so it cannot be assembled wrongly out
 of three.
+
+### Loadouts, fourth live read (2026-12-22, 16:22) — the tail now says what a capture does
+
+```
+spec 3 (258 Shadow): 2 loadout(s)
+  1. M+ [66156039] - own bars, talents differ
+  2. Raid [66156040] (active) - own bars, talents differ
+  running config: 25754 "Shadow" - the spec's own working config, not a loadout
+  talent UI selection: config 66156040 "Raid"
+  a capture now would file this under: set "raid" (named by the talent UI selection, because the live talents differ)
+  2 of 2 saved loadout(s) keep their own bars, so playing one swaps its own set in
+  no set stored yet for: M+, Raid - play each one and its bars are captured
+```
+
+Owner's verdict: readable. The two signals are visible separately — the selection
+names `Raid`, the talents match neither — and the set answer says which one it
+used. `(active)` follows the set answer, so the marker and the last line cannot
+disagree.
+
+**Open question this read raises.** Both saved loadouts answer `talents differ`
+while `Raid` is selected and was applied, and the base config's own name is
+`"Shadow"`. Either the owner has edited talents since applying it (which the
+session history says is likely: `You have unlearned [Dominate Mind]` at 14:40), or
+`C_Traits.GenerateImportString()` of a **saved** config never equals the string of
+the **live** config, in which case the talent match is dead code and the selection
+carries every attribution. It is worth one experiment, because it decides whether
+one signal or two are in play:
+
+1. In the talent UI, apply `Raid` and change nothing afterwards.
+2. `/mq sync loadouts`.
+
+`2. Raid ... talents as now` means both signals work and the fallback is a fallback.
+`talents differ` again means the comparison does not hold on this client, and the
+`(named by the talent UI selection ...)` line is the normal path — which is still
+correct, because a bar set follows the applied loadout, but the docs above should
+then stop calling the talent match the primary answer.
