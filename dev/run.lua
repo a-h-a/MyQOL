@@ -1138,6 +1138,35 @@ check(type(repaired.signature) == "string" and #repaired.signature == 8,
     "an unchanged capture backfills the signature", repaired.signature)
 check(repaired.specID == 253, "an unchanged capture repairs a zero spec ID", repaired.specID)
 
+-- Saved data from before the guard can hold a 0 in the cache or in a record. 0
+-- means "the client could not answer", so it is dropped at load: a stale 0 is
+-- truthy, and serving it copies it into every later capture and prints it as if
+-- it were a spec.
+ns.db.sync.specIDs["HUNTER"] = { [1] = 0 }
+repaired.specID = 0
+Wow.specInfoUnavailable = true
+loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(next(ns.db.sync.specIDs["HUNTER"] or {}) == nil,
+    "a zero spec ID is dropped from the cache", ns.db.sync.specIDs["HUNTER"] and 1)
+check(repaired.specID == nil, "a zero spec ID is cleared from the stored record",
+    repaired.specID)
+
+local shown = ns.db.sync.templates["HUNTER"][1]
+Wow.clearMessages()
+ns.HandleCommand("sync show")
+check(Wow.output():find("ID -", 1, true),
+    "an unknown spec ID reads as a dash, not 0 or nil", Wow.output())
+
+-- A live read puts it back, in the record and in the cache.
+Wow.specInfoUnavailable = false
+ns.HandleCommand("sync save")
+check(shown.specID == 253, "a live read repairs the record once the cache is clean",
+    shown.specID)
+check(ns.db.sync.specIDs["HUNTER"] and ns.db.sync.specIDs["HUNTER"][1] == 253,
+    "the live read is remembered again")
+
 -- A spec change only fires the capture after the client has swapped the bars.
 Wow.playerName = "Alt"
 Wow.actionBar = { [1] = { type = "spell", id = 34914 } }
@@ -1209,6 +1238,15 @@ local bodyOps = Sync:PlanBars(macroTemplate, { [4] = { type = "macro", id = 122 
 check(#bodyOps == 1 and bodyOps[1].op == "place",
     "a macro with the same index but another body is replaced", #bodyOps)
 
+-- 12.x reports some spells as macro actions carrying a *spell* ID and subType
+-- "spell". That is a spell, so a slot holding it must match a plain spell slot
+-- instead of being rewritten on every run.
+local spellAsMacro = { [11] = { type = "macro", id = 121536, subType = "spell" } }
+check(#Sync:PlanBars(spellAsMacro, { [11] = { type = "spell", id = 121536 } }) == 0,
+    "a spell reported as a macro action matches a plain spell slot")
+check(#Sync:PlanBars({ [11] = { type = "spell", id = 121536 } }, spellAsMacro) == 0,
+    "and the other way round")
+
 -- diff is read-only and speaks in slots.
 local ns = freshLoad()
 Wow.actionBar = {
@@ -1270,6 +1308,9 @@ Wow.actionBar = {
     [1] = { type = "spell", id = 8092 },
     [3] = { type = "spell", id = 15407 },
     [13] = { type = "macro", id = 121 },
+    -- A spell the client reports as a macro action; it must be captured and
+    -- placed as the spell it is.
+    [11] = { type = "macro", id = 121536, subType = "spell" },
     -- An item and a companion on the combat bars: the template stores both, and
     -- apply has to be honest about what it can and cannot reproduce.
     [20] = { type = "item", id = 22829 },
@@ -1283,6 +1324,10 @@ ns.HandleCommand("sync template")
 local record = ns.db.sync.templates["HUNTER"][1]
 check(record and record.bars[13] and record.bars[13].type == "macro",
     "the template stores its macro slot")
+check(record and record.bars[11] and record.bars[11].type == "spell"
+    and record.bars[11].id == 121536,
+    "a spell reported as a macro action is stored as a spell",
+    record and record.bars[11] and record.bars[11].type)
 check(record and record.macros and #record.macros == 1
     and record.macros[1].body == "/cast Fireball",
     "the template carries the macro its bars use")
@@ -1310,7 +1355,11 @@ check(Wow.actionBar[20] == nil, "an item the alt does not carry leaves the slot 
 check(Wow.actionBar[31] == nil, "an action type that cannot be reproduced is skipped")
 check(Wow.actionBar[40] and Wow.actionBar[40].id == 5512,
     "bars past the third are never touched")
-check(applied:find("3 placed, 1 cleared, 2 skipped, 0 landed wrong", 1, true),
+check(Wow.actionBar[11] and Wow.actionBar[11].type == "spell"
+    and Wow.actionBar[11].id == 121536,
+    "a macro-shaped spell is placed through the spellbook, not as a macro",
+    Wow.actionBar[11] and (Wow.actionBar[11].type .. " " .. tostring(Wow.actionBar[11].id)))
+check(applied:find("4 placed, 1 cleared, 2 skipped, 0 landed wrong", 1, true),
     "the report counts what happened", applied)
 check(applied:find("not in the bags", 1, true), "the skipped item gives its reason", applied)
 check(applied:find("summon actions are not synced yet", 1, true),

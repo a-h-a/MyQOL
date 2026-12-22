@@ -60,6 +60,16 @@ local function Describe(value)
     return tostring(value)
 end
 
+-- The spec ID is a derived detail the client does not always answer for, so an
+-- unknown one reads as "-" rather than "nil" or a literal 0, neither of which
+-- tells the player whether anything is broken.
+local function DescribeSpecID(value)
+    if type(value) ~= "number" or value <= 0 then
+        return "-"
+    end
+    return tostring(value)
+end
+
 local function Exists(tbl, field)
     return type(tbl) == "table" and type(tbl[field]) == "function"
 end
@@ -175,9 +185,16 @@ local function Db()
     return db.sync
 end
 
+-- A non-positive ID is the client saying "not available now" (logout teardown),
+-- never a spec. It must not be stored, and a stored one must not be served: 0 is
+-- truthy in Lua, so a single stale entry here poisons every later capture that
+-- falls back to the cache. That is exactly what happened once.
 local function RememberSpecID(classFile, specIndex, specID)
     local db = Db()
-    if not db or not classFile or not specIndex or not specID then
+    if not db or not classFile or not specIndex then
+        return nil
+    end
+    if type(specID) ~= "number" or specID <= 0 then
         return nil
     end
 
@@ -193,7 +210,38 @@ end
 local function CachedSpecID(classFile, specIndex)
     local db = Db()
     local perClass = db and db.specIDs[classFile]
-    return perClass and perClass[specIndex]
+    local specID = perClass and perClass[specIndex]
+    if type(specID) ~= "number" or specID <= 0 then
+        return nil
+    end
+    return specID
+end
+
+-- Saved data written before the non-positive guard can hold a 0 in the cache or
+-- in a record. Both mean "the client could not answer", so they are dropped once
+-- at load: a stale 0 is otherwise served, copied into every new capture, and
+-- printed as a real spec ID.
+local function RepairSpecIDs()
+    local db = Db()
+    if not db then
+        return
+    end
+
+    for _, perClass in pairs(db.specIDs) do
+        for specIndex, specID in pairs(perClass) do
+            if type(specID) ~= "number" or specID <= 0 then
+                perClass[specIndex] = nil
+            end
+        end
+    end
+
+    for _, perClass in pairs(db.templates) do
+        for _, record in pairs(perClass) do
+            if type(record.specID) ~= "number" or record.specID <= 0 then
+                record.specID = nil
+            end
+        end
+    end
 end
 
 --------------------------------------------------------------------------
@@ -245,6 +293,31 @@ local function SpellKnowledge(spellID)
     return nil
 end
 
+-- 12.x reports some spells as macro actions: type "macro", the *spell* ID in
+-- `id`, and subType "spell" (Blizzard's own ActionButton.lua compares exactly
+-- that pair). Such an action is a spell for every purpose here: it is picked up
+-- from the spellbook, it has no macro body to compare, and a macro index can
+-- never be a spell ID. Reading it as a macro would try PickupMacro(121536) and
+-- never match the slot it came from, so it is normalised at every read.
+local function NormalizeAction(actionType, id, subType)
+    if actionType == "macro" and subType == "spell" then
+        return "spell", id, subType
+    end
+    return actionType, id, subType
+end
+
+-- Same rule for an action already read into a table, including records captured
+-- before this was known.
+local function Normalized(action)
+    if not action then
+        return nil
+    end
+    if action.type == "macro" and action.subType == "spell" then
+        return { type = "spell", id = action.id, subType = action.subType, role = action.role }
+    end
+    return action
+end
+
 -- Returns the slots that hold an action, plus counts. A secret slot is
 -- reported instead of stored: a partial template is worse than none.
 local function SweepBars()
@@ -261,6 +334,7 @@ local function SweepBars()
             if Util.IsSecret(actionType) or Util.IsSecret(id) or Util.IsSecret(subType) then
                 stats.secret = stats.secret + 1
             else
+                actionType, id, subType = NormalizeAction(actionType, id, subType)
                 slots[slot] = { type = actionType, id = id, subType = subType }
                 stats.filled = stats.filled + 1
 
@@ -498,6 +572,13 @@ function Sync:Capture(source)
     end
 
     local existing = perClass[specIndex]
+    if not record.specID and existing and type(existing.specID) == "number"
+        and existing.specID > 0 then
+        -- The live read is unavailable and the cache does not know this spec
+        -- yet. Keeping the ID the stored record already has beats blanking it.
+        record.specID = existing.specID
+    end
+
     if existing and SameContent(existing, record) then
         -- Same layout: refresh the timestamp so "stale" means what it says,
         -- but keep the older revision for undo.
@@ -514,7 +595,7 @@ function Sync:Capture(source)
         -- so a template recorded before roles existed gains them on the next
         -- capture even when the player changed nothing.
         existing.bars = record.bars
-        if record.specID then
+        if type(record.specID) == "number" and record.specID > 0 then
             existing.specID = record.specID
         end
         if record.talents then
@@ -837,8 +918,8 @@ function Sync:PlanBars(templateBars, currentBars)
     local ops = {}
 
     for slot = 1, synced do
-        local want = templateBars and templateBars[slot]
-        local have = currentBars and currentBars[slot]
+        local want = Normalized(templateBars and templateBars[slot])
+        local have = Normalized(currentBars and currentBars[slot])
 
         if want and have and want.type == have.type then
             local same = want.id == have.id
@@ -1022,6 +1103,7 @@ local function ReadSlotAction(slot)
     if actionType == nil then
         return nil, false
     end
+    actionType, id, subType = NormalizeAction(actionType, id, subType)
     return { type = actionType, id = id, subType = subType }, false
 end
 
@@ -1235,7 +1317,7 @@ function Sync:Diff()
     local place, clear = Sync:CountOps(ops)
 
     ns:Print(("diff %s spec %s (ID %s) against template sig %s, captured %s"):format(
-        classFile, Describe(specIndex), Describe(template.specID),
+        classFile, Describe(specIndex), DescribeSpecID(template.specID),
         Describe(template.signature or "-"), DescribeAge(template.capturedAt)))
 
     if #ops == 0 then
@@ -1305,11 +1387,11 @@ function Sync:Roles()
             if interruptSlot then
                 seenSlots[interruptSlot] = (seenSlots[interruptSlot] or 0) + 1
                 ns:Print(("  %s spec %s (ID %s): interrupt on slot %d, %s"):format(
-                    classFile, Describe(specIndex), Describe(record.specID), interruptSlot,
+                    classFile, Describe(specIndex), DescribeSpecID(record.specID), interruptSlot,
                     SpellLabel(interruptAction.id)))
             else
                 ns:Print(("  %s spec %s (ID %s): |cffffaa00no interrupt recorded|r"):format(
-                    classFile, Describe(specIndex), Describe(record.specID)))
+                    classFile, Describe(specIndex), DescribeSpecID(record.specID)))
             end
         end
     end
@@ -1373,7 +1455,7 @@ function Sync:Show()
         -- a nil that reads like a bug; the next capture fills it in.
         local signature = record.signature or "-"
         ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, captured %s%s"):format(
-            Describe(specIndex), Describe(record.specID), record.filled or 0,
+            Describe(specIndex), DescribeSpecID(record.specID), record.filled or 0,
             signature, #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
             DescribeAge(record.capturedAt),
@@ -1629,6 +1711,7 @@ ns:NewFeature({
         -- logout capture needs it and cannot ask for it then.
         ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, RememberCurrentSpec)
         ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, FollowOnLogin)
+        RepairSpecIDs()
         RememberCurrentSpec()
 
         ns:RegisterCommand("sync", "Alt sync templates (capture only)", function(rest)

@@ -115,6 +115,13 @@ an existing one by name and body before anything is created.
 - `GetActionInfo(slot)` → `type, id, subType`; `C_ActionBar.GetSpell(slot)`,
   `C_ActionBar.HasAction(slot)`. Globals, not documented API, which is why they
   are probed before being trusted.
+- **Some spells are reported as macro actions.** In 12.1.7 a slot can read
+  `("macro", <spellID>, "spell")` — Blizzard's own `ActionButton.lua` compares
+  exactly that pair. The `id` is a spell ID, not a macro index, so the addon
+  normalises that shape to a plain spell at every read (capture, plan, read-back,
+  apply). Without it, such a slot never matches, gets rewritten on every run, and
+  apply tries `PickupMacro(121536)`, which cannot work. Seen live: Angelic
+  Feather (121536) on slot 11.
 - Bars are `NUM_ACTIONBAR_PAGES` (6) × `NUM_ACTIONBAR_BUTTONS` (12) slots, page
   `N` owning `N*12-11 .. N*12` (`Blizzard_ActionBar/Shared/ActionButtonUtil.lua`).
 - Write path: `C_Spell.PickupSpell` / `PickupMacro` / `C_Item.PickupItem` then
@@ -266,6 +273,13 @@ spec change, capture) in `db.sync.specIDs[classFile][specIndex]`, and a logout
 capture falls back to it. `SpecInfo` treats any non-positive ID as "not
 available now" rather than a value. `show` prints `sig -` for a record without a
 signature instead of a bare `nil`.
+
+Measured twice, second time the hard way: **0 is truthy in Lua.** A cache entry
+or a record field holding `0` was served as a spec ID, copied into every later
+capture and printed as `ID 0` in `diff`. Both the cache write and the cache read
+now reject non-positive IDs, an unchanged capture only repairs a *positive* ID,
+a capture that cannot read the ID inherits the stored one, and saved data is
+swept once at load. Unknown IDs print as `-`.
 
 ## Phase 0: the probe
 
