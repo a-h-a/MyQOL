@@ -1821,7 +1821,7 @@ check(listed:find("1. Dungeon |cff66ccff(active)|r - shared bars", 1, true),
     "loadouts lists the active loadout and its shared bars", listed)
 check(listed:find("2. Raid - |cffffaa00own bars|r", 1, true),
     "loadouts marks a loadout with its own bars", listed)
-check(listed:find("1 of 2 loadout(s) keep their own bars", 1, true),
+check(listed:find("1 of 2 saved loadout(s) keep their own bars", 1, true),
     "loadouts says how many sets there are to capture", listed)
 
 -- The active config is not always one of the saved loadouts. A list with no
@@ -1833,7 +1833,7 @@ Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local unlisted = Wow.output()
 check(unlisted:find("active now: config 99", 1, true)
-    and unlisted:find("not one of the saved loadouts above", 1, true),
+    and unlisted:find("not a saved loadout, so the spec's bars", 1, true),
     "an active config outside the saved list is named", unlisted)
 Wow.talents.activeConfigID = 7
 Wow.talents.configInfo[99] = nil
@@ -1882,6 +1882,39 @@ Wow.talents.configInfo[9] = nil
 local unknownReport, unknownReason = ns.AltSync:Apply(renamed)
 check(unknownReport ~= nil or not tostring(unknownReason):find("captured on", 1, true),
     "an unknown bar-set flag does not block apply", unknownReason)
+
+-- Measured live: the client's active config can be one that is not a saved
+-- loadout at all, and its usesSharedActionBars reads false. Only a saved loadout
+-- has a checkbox, so only a saved loadout can own a bar set: the flag is stamped
+-- only then, or the normal state would be recorded as "own bars" and every apply
+-- would refuse.
+Wow.talents.activeConfigID = 99
+Wow.talents.configInfo[99] = { name = "Shadow", usesSharedActionBars = false }
+local unsaved = ns.AltSync:Capture("manual")
+check(unsaved and unsaved.loadout and unsaved.loadout.savedLoadout == false,
+    "an active config that is not a saved loadout is stamped as such",
+    unsaved and unsaved.loadout and tostring(unsaved.loadout.savedLoadout))
+check(unsaved and unsaved.loadout and unsaved.loadout.sharedBars == nil,
+    "an active config that is not a saved loadout claims no bar set",
+    unsaved and unsaved.loadout and tostring(unsaved.loadout.sharedBars))
+
+-- The alt is on a saved loadout with its own bars, the template came from the
+-- unsaved active config: no claim on either side, so no refusal.
+Wow.talents.configInfo[9] = { name = "Raid", usesSharedActionBars = false }
+local unsavedReport, unsavedReason = ns.AltSync:Apply(unsaved)
+check(unsavedReport ~= nil or not tostring(unsavedReason):find("bars are per loadout", 1, true),
+    "a stamp from the unsaved active config never refuses", unsavedReason)
+
+-- Records written before the distinction existed have no savedLoadout field and
+-- must keep working rather than start refusing after an upgrade.
+local legacy = {
+    bars = unsaved.bars, pages = unsaved.pages, macros = unsaved.macros,
+    specIndex = unsaved.specIndex,
+    loadout = { configID = 7, name = "Dungeon", sharedBars = true },
+}
+local legacyReport, legacyReason = ns.AltSync:Apply(legacy)
+check(legacyReport ~= nil or not tostring(legacyReason):find("bars are per loadout", 1, true),
+    "a stamp without savedLoadout never refuses", legacyReason)
 
 Wow.talents = {
     canEdit = true, canChange = true, canAdd = true, changeError = nil,

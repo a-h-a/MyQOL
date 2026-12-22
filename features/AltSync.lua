@@ -219,14 +219,41 @@ end
 
 -- A talent loadout can keep its own action bars: the loadout edit dialog exposes
 -- C_ClassTalents.SetUsesSharedActionBars, and C_Traits.GetConfigInfo answers it
--- back as `usesSharedActionBars` (default true). A private-bar loadout swaps its
--- own set in when it is activated, so the live slots then describe that loadout
--- rather than the spec. The name is stored too: it is what the player recognises
--- in `/mq sync show`, and unlike configID it survives re-importing a loadout.
+-- back as `usesSharedActionBars`. A private-bar loadout swaps its own set in when
+-- it is activated, so the live slots then describe that loadout, not the spec.
+-- The name is stored too: it is what the player recognises in `/mq sync show`,
+-- and unlike configID it survives re-importing a loadout.
+--
+-- The flag only means something for a **saved loadout**. Measured live: the
+-- client's active config can be a config that does not appear in
+-- `GetConfigIDsBySpecID` at all (it reported 25754 "Shadow" that way), and its
+-- flag reads `false` — the normal state, read as "own bars". Taking that at face
+-- value would have refused every apply, so the flag is trusted only when the
+-- active config is one of the spec's saved loadouts, and an unrecognised config
+-- is recorded as "the spec's bars" instead.
 --
 -- GetConfigInfo is documented `MayReturnNothing`, so a missing answer still
 -- yields the config ID and leaves the rest nil; a nil `sharedBars` means "the
 -- client did not say", never "shared".
+local function IsSavedLoadout(configID)
+    local specIndex = CurrentSpec()
+    local specID = SpecInfo(specIndex)
+    if not specID then
+        return nil
+    end
+
+    local ok, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if not ok or type(configIDs) ~= "table" then
+        return nil
+    end
+    for _, candidate in ipairs(configIDs) do
+        if candidate == configID then
+            return true
+        end
+    end
+    return false
+end
+
 local function ActiveLoadout()
     local idOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not idOk or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
@@ -242,7 +269,9 @@ local function ActiveLoadout()
     if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
         loadout.name = info.name
     end
-    if not Util.IsSecret(info.usesSharedActionBars)
+
+    loadout.savedLoadout = IsSavedLoadout(configID)
+    if loadout.savedLoadout and not Util.IsSecret(info.usesSharedActionBars)
         and type(info.usesSharedActionBars) == "boolean" then
         loadout.sharedBars = info.usesSharedActionBars
     end
@@ -255,11 +284,17 @@ local function DescribeLoadout(loadout)
     if type(loadout) ~= "table" then
         return "no loadout"
     end
-    local name = loadout.name and ("\"%s\""):format(loadout.name) or "unnamed loadout"
+    local name = loadout.name and ("\"%s\""):format(loadout.name) or "unnamed config"
+    if loadout.savedLoadout == false then
+        -- Not a saved loadout, so there is no checkbox to own a bar set: those
+        -- bars are the spec's.
+        return name .. " (not a saved loadout, so the spec's bars)"
+    end
     if type(loadout.sharedBars) ~= "boolean" then
         return name .. " (bar set unknown)"
     end
     return name .. (loadout.sharedBars and " (shared bars)" or " (own bars)")
+
 end
 
 --------------------------------------------------------------------------
@@ -519,12 +554,18 @@ end
 -- that predates the flag.
 local function LoadoutMismatch(record)
     local stored = type(record) == "table" and record.loadout or nil
-    if type(stored) ~= "table" or type(stored.sharedBars) ~= "boolean" then
+    -- Only a stamp taken from a *saved* loadout carries a bar set. Records
+    -- written before that distinction existed (no `savedLoadout` field) and
+    -- stamps from the unnamed active config never refuse, so an upgrade cannot
+    -- turn a working setup into a blocked one.
+    if type(stored) ~= "table" or stored.savedLoadout ~= true
+        or type(stored.sharedBars) ~= "boolean" then
         return nil
     end
 
     local live = ActiveLoadout()
-    if type(live) ~= "table" or type(live.sharedBars) ~= "boolean" then
+    if type(live) ~= "table" or live.savedLoadout ~= true
+        or type(live.sharedBars) ~= "boolean" then
         return nil
     end
     if live.sharedBars == stored.sharedBars then
@@ -2228,7 +2269,6 @@ function Sync:Loadouts()
         specName and (" " .. specName) or "", #configIDs))
 
     local ownBars, sharedBars = 0, 0
-    local activeListed = false
     for index, configID in ipairs(configIDs) do
         local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
         local name, shared = "unnamed", nil
@@ -2252,7 +2292,6 @@ function Sync:Loadouts()
         end
 
         local current = (type(active) == "table" and active.configID == configID)
-        activeListed = activeListed or current
         ns:Print(("  %d. %s%s - %s"):format(index, name,
             current and " |cff66ccff(active)|r" or "", bars))
     end
@@ -2261,19 +2300,24 @@ function Sync:Loadouts()
     -- loadouts, and the API it answers with is what a capture stamps, so say so
     -- instead of leaving a list with no marker on it.
     if type(active) == "table" then
-        ns:Print(("  active now: config %d, %s%s"):format(
-            active.configID, DescribeLoadout(active),
-            activeListed and "" or " (not one of the saved loadouts above)"))
+        ns:Print(("  active now: config %d, %s"):format(
+            active.configID, DescribeLoadout(active)))
     else
         ns:Print("  active now: the client did not name an active loadout")
     end
 
     if ownBars > 0 then
-        ns:Print(("  %d of %d loadout(s) keep their own bars; /mq sync captures only the active loadout's set, so activate each of those and save once per set"):format(
+        ns:Print(("  %d of %d saved loadout(s) keep their own bars; a capture covers one set, so activate each of those and save once per set"):format(
             ownBars, #configIDs))
     else
-        ns:Print(("  every loadout shares the spec's one bar set (%d shared); nothing to capture twice"):format(
+        ns:Print(("  every saved loadout shares the spec's one bar set (%d shared); nothing to capture twice"):format(
             sharedBars))
+    end
+
+    -- Otherwise the state is easy to misread: the list shows an own-bar loadout
+    -- while the bars on screen are the spec's shared set.
+    if type(active) == "table" and active.savedLoadout == false then
+        ns:Print("  you are not on a saved loadout now, so the bars on screen are the spec's own set")
     end
 end
 

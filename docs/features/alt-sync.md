@@ -155,7 +155,12 @@ an existing one by name and body before anything is created.
   (`Blizzard_ClassTalentLoadoutEditDialog.lua`, `C_ClassTalents.SetUsesSharedActionBars`).
   Shared (the default) means the spec's one set; unticked means that loadout
   swaps in a set of its own when activated. So the bar sets per spec are one
-  shared set plus one per loadout that opted out. The number of loadouts is
+  shared set plus one per loadout that opted out. The flag only *means* that for
+  a saved loadout: the active config the client reports can be one that is not
+  in `GetConfigIDsBySpecID` at all, and its flag reads `false` — the ordinary
+  state. Reading that at face value marked every character as "own bars" and
+  would have refused every apply (see the live note below), so the flag is
+  stamped only when the active config is one of the spec's saved loadouts. The number of loadouts is
   server-side: `C_ClassTalents.CanCreateNewConfig()` gates the button.
   Consequences here: only the **active** config's bars are readable or writable
   (no API reaches another config's slots), while `GenerateImportString(configID)`
@@ -525,7 +530,21 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   it holds).
 - The first version of the report could not say *which* loadout was active when
   the client's active config was not among the saved ones: the list showed no
-  marker at all. It now always prints `active now: config N, "name" (shared|own
-  bars)`, plus `(not one of the saved loadouts above)` when the active config is
-  not in the saved list, and `capture`/`show` name the loadout they stamped.
+  marker at all. It now always prints `active now: config N, "name" (...)`, and
+  `capture`/`show` name the loadout they stamped.
+- **The second read killed the guard's premise.** The active config was
+  `25754 "Shadow"`, not one of the saved loadouts, and `usesSharedActionBars`
+  read `false` on it. Only a saved loadout has the checkbox, so that `false` is
+  the client's default rather than a private bar set — but the first guard
+  believed it, which means a template captured in the normal state would have
+  refused every apply ("captured on own bars, this character is on shared bars").
+  The flag is now stamped only when the active config is one of the spec's saved
+  loadouts, the stamp carries `savedLoadout`, and `LoadoutMismatch` requires it
+  on both sides — so old records (no field) and unsaved active configs never
+  refuse. The bars on screen in this state are the spec's own set.
+- Still to settle in game: whether activating the leftover
+  `TalentLoadoutManager` loadout actually swaps a different set in. If it does,
+  private sets are real and the remaining work is capturing per loadout; if the
+  bars do not change, the leftover flag is inert and ticking "Use shared action
+  bars" on it (or deleting it) is cosmetic cleanup.
 
