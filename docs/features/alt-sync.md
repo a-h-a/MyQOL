@@ -333,7 +333,7 @@ these two options gets picked:
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
-| `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, whether each keeps its own action bars, and whether its talents are the ones you are running right now |
+| `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, whether each keeps its own action bars, whether its talents are the ones you are running right now, and which set a capture would file the bars under |
 
 ### The flow, with two sets
 
@@ -727,7 +727,8 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   it holds).
 - The first version of the report could not say *which* loadout was active when
   the client's active config was not among the saved ones: the list showed no
-  marker at all. It now always prints `active now: config N, "name" (...)`, and
+  marker at all. The tail now names the running config as what it is — `running
+  config: 25754 "Shadow" - the spec's own working config, not a loadout` — and
   `capture`/`show` name the loadout they stamped.
 - **The second read killed the guard's premise.** The active config was
   `25754 "Shadow"`, not one of the saved loadouts, and `usesSharedActionBars`
@@ -764,8 +765,7 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   `(selected)` separately, and ends with both answers.
 - **Confirmed live: the running config is nobody's loadout.** The read after a
   `/reload` was `1. M+ [66153726] (selected)`, `2. TalentLoadoutManager
-  [51286126]`, `active now: config 25754 "Shadow" (active config, not a saved
-  loadout)`. Three different configs: saving a loadout makes a copy, the UI
+  [51286126]`, `running config: 25754 "Shadow"`. Three different configs: saving a loadout makes a copy, the UI
   selects the copy, and the character keeps running the base working config. So
   `(selected)` and `(active)` must never be treated as the same thing, and the
   tail of the report no longer tells the player to "activate each loadout and
@@ -842,8 +842,8 @@ Lessons worth keeping:
 spec 3 (258 Shadow): 2 loadout(s)
   1. M+ [66156039] - own bars
   2. Raid [66156040] (selected) - own bars
-  active now: config 25754, "Shadow" (active config, not a saved loadout) - not in the list above
-  selected saved loadout: config 66156040
+  running config: 25754 "Shadow" - the spec's own working config, not a loadout
+  talent UI selection: config 66156040 "Raid"
   2 of 2 saved loadout(s) keep their own bars, so playing one swaps its own set in
   no set stored yet for: M+, Raid - play each one and its bars are captured
 ```
@@ -863,3 +863,21 @@ list says so instead of calling every loadout different.
 That is the difference between "you are on a layout you edited by hand, so this
 capture files under `shadow`" and "the client would not tell me, so the capture
 will guess" — two states that used to look identical.
+
+The owner then read the line `active now: config 25754, "Shadow"` and said it
+names the *spec*, not a loadout — which is exactly right, and a wording bug rather
+than a data one. `"Shadow"` is the spec name because the running config **is** the
+spec's working copy; calling it "active now" invited the reader to look for a
+loadout that the client never reports. The tail now reads:
+
+```
+  running config: 25754 "Shadow" - the spec's own working config, not a loadout
+  talent UI selection: config 66156040 "Raid"
+  a capture now would file this under: set "shadow"
+```
+
+The third line is the answer the other two exist for: the set key `/mq sync save`
+and the logout capture would use, decided by the same `SetKeyOf` they call, with
+`(named by the talent UI selection, because the live talents differ)` appended
+when the fallback is what named it. One line, so it cannot be assembled wrongly out
+of three.

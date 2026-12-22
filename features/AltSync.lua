@@ -2784,18 +2784,36 @@ function Sync:Loadouts()
             type(configID) == "number" and (" [%d]"):format(configID) or "", marker, bars, talents))
     end
 
-    -- The client can have an active config that is not one of the saved
-    -- loadouts, and the API it answers with is what a capture stamps, so say so
-    -- instead of leaving a list with no marker on it.
-    if type(active) == "table" then
-        ns:Print(("  active now: config %d, %s%s"):format(
-            active.configID, DescribeLoadout(active),
-            active.savedLoadout == false and " - not in the list above" or ""))
+    -- The running config, named as what the client actually reports. Applying a
+    -- loadout writes its talents into the spec's own working config, so this
+    -- answer is the spec, never the loadout: called "active" it read like a
+    -- loadout and sent the reader looking for a name the client does not give.
+    if runningID then
+        local runningName = ConfigMeta(runningID)
+        ns:Print(("  running config: %d%s - %s"):format(
+            runningID,
+            runningName and (" \"%s\""):format(runningName) or "",
+            IsSavedLoadout(runningID) and "a saved loadout"
+                or "the spec's own working config, not a loadout"))
     else
-        ns:Print("  active now: the client did not name an active config")
+        ns:Print("  running config: the client did not name one")
     end
-    ns:Print(("  selected saved loadout: %s"):format(
-        selectedID and ("config %d"):format(selectedID) or "|cffffaa00none|r"))
+
+    local selectionName = selectedID and ConfigMeta(selectedID) or nil
+    ns:Print(("  talent UI selection: %s"):format(
+        selectedID and ("config %d%s"):format(selectedID,
+            selectionName and (" \"%s\""):format(selectionName) or "")
+            or "|cffffaa00none|r"))
+
+    -- The answer the other lines exist for: what `/mq sync save` and the logout
+    -- capture would call this set. It is one line so it cannot be assembled
+    -- wrongly out of three.
+    local liveKey = SetKeyOf(active)
+    ns:Print(("  a capture now would file this under: %s%s"):format(
+        liveKey == ACTIVE_SET and "the active set" or ("set \"%s\""):format(liveKey),
+        (type(active) == "table" and active.bySelection)
+            and " (named by the talent UI selection, because the live talents differ)"
+            or ""))
     if not liveString then
         ns:Print("  the live talents are not readable (C_Traits.GenerateImportString), so a capture cannot tell which loadout it belongs to")
     end

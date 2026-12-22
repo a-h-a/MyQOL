@@ -1872,8 +1872,10 @@ check(listed:find("2. Raid [9] - |cffffaa00own bars|r", 1, true),
     "loadouts marks a loadout with its own bars", listed)
 check(listed:find("1 of 2 saved loadout(s) keep their own bars", 1, true),
     "loadouts says how many sets there are to capture", listed)
-check(listed:find("selected saved loadout: |cffffaa00none|r", 1, true),
+check(listed:find("talent UI selection: |cffffaa00none|r", 1, true),
     "loadouts says when the talent UI has no saved loadout selected", listed)
+check(listed:find("a capture now would file this under: set \"dungeon\"", 1, true),
+    "loadouts says which set a capture would file under", listed)
 
 -- The loadout the talent UI has selected and the config the character is running
 -- are two different answers. Both are printed, so "which set am I looking at"
@@ -1885,7 +1887,7 @@ ns.HandleCommand("sync loadouts")
 local both = Wow.output()
 check(both:find("2. Raid [9] |cff66ccff(selected)|r", 1, true),
     "loadouts marks the selected saved loadout", both)
-check(both:find("selected saved loadout: config 9", 1, true),
+check(both:find("talent UI selection: config 9 \"Raid\"", 1, true),
     "loadouts names the selected config", both)
 Wow.talents.lastSelectedConfigID = nil
 
@@ -1897,10 +1899,10 @@ Wow.talents.configInfo[99] = { name = "Edited", usesSharedActionBars = false }
 Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local unlisted = Wow.output()
-check(unlisted:find("active now: config 99", 1, true)
-    and unlisted:find("active config, not a saved loadout", 1, true)
-    and unlisted:find("not in the list above", 1, true),
-    "an active config outside the saved list is named", unlisted)
+check(unlisted:find('running config: 99 "Edited" - the spec\'s own working config, not a loadout', 1, true),
+    "the running config is named as the spec's working config, not a loadout", unlisted)
+check(unlisted:find('a capture now would file this under: set "edited"', 1, true),
+    "a config that is no loadout files under its own name", unlisted)
 check(unlisted:find("no set stored yet for: Dungeon, Raid", 1, true),
     "the tail lists the loadouts that have no set yet, as a to-do rather than a warning",
     unlisted)
@@ -1988,8 +1990,8 @@ ns.HandleCommand("sync loadouts")
 local edited = Wow.output()
 check(edited:find("2. Raid [9] |cff66ccff(active)|r - |cffffaa00own bars|r, talents differ", 1, true),
     "an edited talent set is attributed to the loadout the talent UI applied", edited)
-check(edited:find('active now: config 9, "Raid" (own bars), selected in the talent UI', 1, true),
-    "the stamp says the selection named the set, not the talents", edited)
+check(edited:find('a capture now would file this under: set "raid" (named by the talent UI selection, because the live talents differ)', 1, true),
+    "the set answer says the selection named it, not the talents", edited)
 
 -- And a capture files under that loadout instead of inventing a third set for an
 -- edit the player made on top of it.
