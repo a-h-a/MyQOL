@@ -1317,6 +1317,19 @@ check(slotsOut:find("Action Bar 8 (page 15), slots 169-180", 1, true),
 check(slotsOut:find("Action Bar 2 (page 6), slots 61-72", 1, true),
     "the bar behind Edit Mode's \"Action Bar 2\" is page 6", slotsOut)
 
+-- A signature over the live synced bars turns "did the bars change" into a
+-- comparison: same signature after switching loadout means the same set.
+local signatureLine = slotsOut:match("synced bars signature: (%x+)")
+check(signatureLine ~= nil, "slots prints a signature over the synced bars", slotsOut)
+Wow.actionBar[1] = nil
+Wow.actionBar[2] = { type = "spell", id = 8092 }
+Wow.clearMessages()
+ns.HandleCommand("sync slots")
+local movedSignature = Wow.output():match("synced bars signature: (%x+)")
+check(movedSignature ~= nil and movedSignature ~= signatureLine,
+    "moving a synced ability changes the signature",
+    tostring(signatureLine) .. " -> " .. tostring(movedSignature))
+
 --------------------------------------------------------------------------
 -- Alt sync: bar scope
 --

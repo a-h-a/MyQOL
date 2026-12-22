@@ -1764,6 +1764,16 @@ function Sync:Slots()
             seen[entry.page] and "synced" or "not synced",
             table.concat(parts, " ")))
     end
+
+    -- A signature over the synced slots, so "did the bars change" is a
+    -- comparison of two short strings instead of a memory of icons. Switch
+    -- loadout or spec, run this again, and equal signatures mean the same set.
+    local bars = {}
+    for _, slot in ipairs(SyncedSlotList()) do
+        bars[slot] = ReadSlotAction(slot)
+    end
+    ns:Print(("  synced bars signature: %s (compare this after switching loadout or spec)"):format(
+        Signature(bars)))
 end
 
 function Sync:Diff()

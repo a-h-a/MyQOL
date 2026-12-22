@@ -240,7 +240,7 @@ these two options gets picked:
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
-| `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
+| `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 | `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, and whether each keeps its own action bars |
 
@@ -542,6 +542,15 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   loadouts, the stamp carries `savedLoadout`, and `LoadoutMismatch` requires it
   on both sides — so old records (no field) and unsaved active configs never
   refuse. The bars on screen in this state are the spec's own set.
+- **Loading an identical loadout is a no-op, so the swap test was inconclusive.**
+  `C_ClassTalents.LoadConfig` answers `Enum.LoadConfigResult.NoChangesNecessary`
+  (value 1) when the saved config matches the live talents, and the frame then
+  only records the selection (`Blizzard_ClassTalentsFrame.lua:1142`). Two
+  loadouts saved from the same bars, with the same talents, therefore cannot
+  show a difference — the experiment has to make them differ first (one changed
+  talent node, or one moved bar slot plus a real load). `/mq sync slots` now ends
+  with `synced bars signature: XXXXXXXX`, so the comparison is two short strings
+  rather than a memory of icons.
 - Still to settle in game: whether activating the leftover
   `TalentLoadoutManager` loadout actually swaps a different set in. If it does,
   private sets are real and the remaining work is capturing per loadout; if the
