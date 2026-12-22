@@ -899,6 +899,41 @@ check(granted:find("1 known (1 granted outside the spellbook), 0 rejected", 1, t
     "a granted ability counts as known, not as rejected", granted)
 Wow.grantedSpells = {}
 
+-- Cross-class alignment wants Blizzard's own classification of what an ability
+-- is for, so the probe has to show whether that data is readable and what it
+-- contains for this spec.
+local ns = freshLoad()
+Wow.cooldownCategories = { [0] = { 11, 12 }, [1] = { 13 } }
+Wow.cooldowns = {
+    [11] = { spellID = 8092, category = 0 },
+    [12] = { spellID = 15407, category = 0 },
+    [13] = { spellID = 9484, category = 1 },
+}
+Wow.spells = {
+    [8092] = { name = "Mind Blast" },
+    [15407] = { name = "Mind Flay" },
+    [9484] = { name = "Shackle Undead" },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+Wow.clearMessages()
+ns.HandleCommand("sync probe")
+local roleOut = table.concat(Wow.messages, "\n")
+check(roleOut:find("roles: Essential has 2 entries: Mind Blast (8092), Mind Flay (15407)", 1, true),
+    "the probe lists what Blizzard calls essential", roleOut)
+check(roleOut:find("roles: Utility has 1 entry: Shackle Undead (9484)", 1, true),
+    "the probe lists utility separately", roleOut)
+Wow.cooldownCategories, Wow.cooldowns = {}, {}
+
+-- The classification is optional; a client without it must not break the probe.
+Wow.clearMessages()
+local savedViewer = _G.C_CooldownViewer
+_G.C_CooldownViewer = nil
+ns.HandleCommand("sync probe")
+check(Wow.output():find("roles: C_CooldownViewer or its category enum is missing", 1, true),
+    "a client without the cooldown viewer says so", Wow.output())
+_G.C_CooldownViewer = savedViewer
+
 -- A client that marks bar contents secret is the outcome the design hinges
 -- on, and the probe must report it instead of raising.
 local ns = freshLoad()

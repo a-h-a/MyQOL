@@ -655,6 +655,55 @@ local function ProbeMacros()
     end
 end
 
+-- Blizzard's own classification of a spec's abilities, used by the Cooldown
+-- Manager. If it is readable from addon code it replaces every table we would
+-- otherwise copy: the reader is per spec, live, and updated with the client.
+-- Reading it at capture time is what makes cross-class alignment possible
+-- without logging in as the other class.
+local CATEGORY_NAMES = {
+    "Essential", "Utility", "TrackedBuff", "TrackedBar", "GroupBuff",
+    "SpecAgnosticEssential", "SpecAgnosticTracked",
+}
+
+local function SpellLabel(spellID)
+    local info = C_Spell and C_Spell.GetSpellInfo and select(2, Call(C_Spell.GetSpellInfo, spellID))
+    local name = type(info) == "table" and info.name
+    if name == nil or Util.IsSecret(name) then
+        return ("#%s"):format(Describe(spellID))
+    end
+    return ("%s (%s)"):format(name, Describe(spellID))
+end
+
+local function ProbeRoles()
+    local enum = type(Enum) == "table" and Enum.CooldownViewerCategory
+    if type(C_CooldownViewer) ~= "table" or type(enum) ~= "table" then
+        ns:Print("  roles: C_CooldownViewer or its category enum is missing")
+        return
+    end
+
+    for _, categoryName in ipairs(CATEGORY_NAMES) do
+        local category = enum[categoryName]
+        if category ~= nil then
+            local ok, cooldownIDs = Call(C_CooldownViewer.GetCooldownViewerCategorySet, category, false)
+            if not ok or Util.IsSecret(cooldownIDs) or type(cooldownIDs) ~= "table" then
+                ns:Print(("  roles: %s unreadable"):format(categoryName))
+            else
+                local labels = {}
+                for index, cooldownID in ipairs(cooldownIDs) do
+                    local infoOk, info = Call(C_CooldownViewer.GetCooldownViewerCooldownInfo, cooldownID)
+                    local spellID = infoOk and type(info) == "table" and info.spellID or nil
+                    if index <= 6 and spellID then
+                        labels[#labels + 1] = SpellLabel(spellID)
+                    end
+                end
+                ns:Print(("  roles: %s has %d entr%s%s"):format(
+                    categoryName, #cooldownIDs, #cooldownIDs == 1 and "y" or "ies",
+                    #labels > 0 and (": " .. table.concat(labels, ", ")) or ""))
+            end
+        end
+    end
+end
+
 local function ProbeTalents()
     if type(C_ClassTalents) ~= "table" then
         ns:Print("  talents: C_ClassTalents is missing")
@@ -711,6 +760,7 @@ function Sync:Probe()
     local verdict = ProbeBars()
     ProbeMacros()
     ProbeTalents()
+    ProbeRoles()
 
     ns:Print("  verdict: " .. verdict)
 end

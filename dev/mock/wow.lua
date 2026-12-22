@@ -33,6 +33,9 @@ local Wow = {
     secret = {},                 -- sentinel issecretvalue recognizes when installed
     knownSpells = {},            -- spellID -> false means "not in the spellbook"
     grantedSpells = {},          -- spellID -> true means "known, not in the book"
+    spells = {},                 -- spellID -> { name = } for C_Spell.GetSpellInfo
+    cooldowns = {},              -- cooldownID -> { spellID =, category = }
+    cooldownCategories = {},     -- category value -> { cooldownID, ... }
     baseSpells = {},             -- spellID -> base spell ID for the probe
     macroCounts = { 0, 0 },
     macros = {},
@@ -292,6 +295,19 @@ function Wow.install()
             RankedPvP = 4,
             Concession = 5,
         },
+        -- Blizzard's own per-spec classification, as the Cooldown Manager uses
+        -- it. Cross-class role alignment reads this instead of copying tables.
+        CooldownViewerCategory = {
+            Essential = 0,
+            Utility = 1,
+            TrackedBuff = 2,
+            TrackedBar = 3,
+            GroupBuff = 4,
+            SpecAgnosticEssential = 5,
+            SpecAgnosticTracked = 6,
+            EquipSlotEssential = 7,
+            EquipSlotTracked = 8,
+        },
     }
 
     _G.C_DateAndTime = {
@@ -432,7 +448,40 @@ function Wow.install()
     }
 
     _G.PlaceAction = function() end
-    _G.C_Spell = { PickupSpell = function() end }
+    _G.C_Spell = {
+        PickupSpell = function() end,
+        GetSpellInfo = function(spellID)
+            local spell = Wow.spells[spellID]
+            return {
+                spellID = spellID,
+                name = spell and spell.name or ("Spell " .. spellID),
+                castTime = 0,
+            }
+        end,
+    }
+
+    -- Cooldown Manager classification: category -> cooldown IDs -> spell ID.
+    _G.C_CooldownViewer = {
+        GetCooldownViewerCategorySet = function(category)
+            local ids = {}
+            for _, cooldownID in ipairs(Wow.cooldownCategories[category] or {}) do
+                ids[#ids + 1] = cooldownID
+            end
+            return ids
+        end,
+        GetCooldownViewerCooldownInfo = function(cooldownID)
+            local entry = Wow.cooldowns[cooldownID]
+            if not entry then
+                return nil
+            end
+            return {
+                cooldownID = cooldownID,
+                spellID = entry.spellID,
+                category = entry.category,
+                isKnown = true,
+            }
+        end,
+    }
     _G.PickupMacro = function() end
     _G.C_Item = { PickupItem = function() end }
     _G.C_SpellBook = {
