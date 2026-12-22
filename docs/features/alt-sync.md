@@ -149,6 +149,38 @@ an existing one by name and body before anything is created.
 | `/mq sync template` | make this character the template for its class, and capture immediately |
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
 | `/mq sync show` | templates stored for this class: slots, signature, age, stale marker |
+| `/mq sync diff` | what apply would change on this character, slot by slot, without doing it |
+
+## Positions are the product
+
+Bars 1–3 are the combat bars, and the reason to sync them is muscle memory: the
+same ability has to sit on the same button on every character of the class. That
+makes the *position* the deliverable, and rules out the obvious conveniences:
+
+- **Never compact or shift.** An ability that cannot be placed leaves its slot
+  empty; the abilities after it stay where they are. A gap is not an error to
+  tidy up, it is the layout.
+- **A hole in the template is an instruction to clear.** If the template has
+  nothing on slot 7, the alt's slot 7 is emptied, otherwise a leftover ability
+  sits exactly where muscle memory expects nothing.
+- **Macro identity is content, not index.** The same macro sits at different
+  indices on different characters (account pool 1–120, character pool 121+), so
+  a slot whose macro has the same name and body is left alone, and one whose
+  body differs is replaced.
+
+`Sync:PlanBars(template, current)` turns that into an ordered list of
+`place`/`clear` operations keyed by the template's own slot numbers, which is
+pure logic and therefore offline-tested (see `dev/run.lua`). `/mq sync diff`
+prints it; apply will execute it.
+
+Clearing uses the path Blizzard's own buttons use at drag start:
+
+```lua
+PickupAction(slot)   -- lifts the action onto the cursor
+ClearCursor()        -- drops it nowhere
+```
+
+Both require being out of combat.
 
 ## Capture rules
 
@@ -219,10 +251,10 @@ Correction, recorded because it shaped a decision: an earlier run printed
 `spec 3 (ID 136207)` and `0 saved`. Both numbers were wrong — `136207` is the
 spec **icon** fileID, read because `GetSpecializationInfo` returns `specId`
 first and the code took the fourth value. Passing that to
-`GetConfigIDsBySpecID` produced the `0 saved`. The real spec ID is `258`, and
-whether the character has saved loadouts is still unmeasured. The import-string
-storage stands on its own merits (the alt never had the loadout, and loadout
-names are per character), not on that number.
+`GetConfigIDsBySpecID` produced the `0 saved`. With the correct `258` the same
+client reports **1 saved** loadout. The import-string storage does not depend on
+that number: it stands on the fact that the alt never had the loadout, and that
+loadout names are per character.
 
 ### Still to check in-game
 
@@ -236,7 +268,10 @@ Capture:
    slot count is unchanged but `sig` changed. (Slot count cannot prove a
    capture noticed a move; the signature can.)
 4. `/mq sync save` from an alt of the same class → refused, naming the owner.
-5. Run `/mq sync probe` once to confirm the four previously rejected spell
+5. On an alt, `/mq sync diff` → one line per slot that would change, with the
+   slot number and what is there now; changing nothing must report
+   `the synced bars already match the template`.
+6. Run `/mq sync probe` once to confirm the four previously rejected spell
    slots now report `granted outside the spellbook` instead of `rejected`.
 
 Apply: not built yet.

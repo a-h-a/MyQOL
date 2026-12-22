@@ -716,8 +716,150 @@ function Sync:Probe()
 end
 
 --------------------------------------------------------------------------
+-- Planning
+--
+-- Bars 1-3 carry combat muscle memory, so the *position* is the product: an
+-- ability must land on the same button on every alt. That rules out compacting
+-- or shifting slots to fill gaps. A slot the template leaves empty is an
+-- instruction to clear the target's slot, and an ability that cannot be placed
+-- leaves a hole instead of dragging its neighbours left.
+--
+-- The plan is pure - template in, current bars in, ordered operations out - so
+-- the invariant can be tested without touching a bar.
+--------------------------------------------------------------------------
+
+-- The same macro is the same macro even when its index differs between
+-- characters: account macros and character macros live in different ranges.
+local function SameMacro(leftIndex, rightIndex)
+    if leftIndex == rightIndex then
+        return true
+    end
+
+    local left = ReadMacro(leftIndex)
+    local right = ReadMacro(rightIndex)
+    if not left or not right then
+        return false
+    end
+    return left.name == right.name and left.body == right.body
+end
+
+function Sync:PlanBars(templateBars, currentBars)
+    local synced = SyncedSlots()
+    local ops = {}
+
+    for slot = 1, synced do
+        local want = templateBars and templateBars[slot]
+        local have = currentBars and currentBars[slot]
+
+        if want and have and want.type == have.type then
+            local same = want.id == have.id
+            if want.type == "macro" then
+                -- Indices are per character; compare what the macro actually does.
+                same = SameMacro(want.id, have.id)
+            end
+            if not same then
+                ops[#ops + 1] = { slot = slot, op = "place", want = want, have = have }
+            end
+        elseif want then
+            ops[#ops + 1] = { slot = slot, op = "place", want = want, have = have }
+        elseif have then
+            ops[#ops + 1] = { slot = slot, op = "clear", have = have }
+        end
+    end
+
+    return ops
+end
+
+function Sync:CountOps(ops)
+    local place, clear = 0, 0
+    for _, entry in ipairs(ops) do
+        if entry.op == "place" then
+            place = place + 1
+        else
+            clear = clear + 1
+        end
+    end
+    return place, clear
+end
+
+local function DescribeAction(action)
+    if not action then
+        return "empty"
+    end
+
+    local detail = ("%s %s"):format(Describe(action.type), Describe(action.id))
+    if action.type == "macro" then
+        local macro = ReadMacro(action.id)
+        if macro then
+            detail = detail .. (" (%s)"):format(macro.name)
+        end
+    end
+    return detail
+end
+
+--------------------------------------------------------------------------
 -- Commands
 --------------------------------------------------------------------------
+
+-- What apply would do, without doing it. Read-only.
+function Sync:Diff()
+    local db = Db()
+    local classFile = ClassFile()
+    local specIndex = CurrentSpec()
+    if not db or not classFile or not specIndex then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local perClass = db.templates[classFile]
+    local template = perClass and perClass[specIndex]
+    if not template then
+        ns:Print(("no template for %s spec %s; /mq sync show lists what exists"):format(
+            classFile, Describe(specIndex)))
+        return
+    end
+
+    if InCombatLockdown and InCombatLockdown() then
+        ns:Print("cannot read the bars in combat")
+        return
+    end
+
+    local bars, stats = SweepBars()
+    if stats.secret > 0 then
+        ns:Print(("%d slot(s) came back secret; nothing to compare"):format(stats.secret))
+        return
+    end
+
+    local ops = Sync:PlanBars(template.bars, bars)
+    local place, clear = Sync:CountOps(ops)
+
+    ns:Print(("diff %s spec %s (ID %s) against template sig %s, captured %s"):format(
+        classFile, Describe(specIndex), Describe(template.specID),
+        Describe(template.signature or "-"), DescribeAge(template.capturedAt)))
+
+    if #ops == 0 then
+        ns:Print("  the synced bars already match the template")
+        return
+    end
+
+    for index, entry in ipairs(ops) do
+        if index > 12 then
+            ns:Print(("  ... %d more change(s)"):format(#ops - 12))
+            break
+        end
+
+        if entry.op == "place" then
+            ns:Print(("  slot %2d: place %s (now %s)"):format(
+                entry.slot, DescribeAction(entry.want), DescribeAction(entry.have)))
+        else
+            ns:Print(("  slot %2d: clear, template has nothing here (now %s)"):format(
+                entry.slot, DescribeAction(entry.have)))
+        end
+    end
+
+    ns:Print(("  %d to place, %d to clear, %d slot(s) already match"):format(
+        place, clear, (template.filled or 0) - place))
+end
 
 function Sync:Show()
     local db = Db()
@@ -837,6 +979,7 @@ local HELP = {
     "template             - make this character the template for its class",
     "save                 - capture the active spec now",
     "show                 - what is stored for this class, and how old",
+    "diff                 - what apply would change on this character",
 }
 
 local function PrintHelp()
@@ -878,6 +1021,8 @@ ns:NewFeature({
                 Claim()
             elseif verb == "show" then
                 Sync:Show()
+            elseif verb == "diff" then
+                Sync:Diff()
             else
                 PrintHelp()
             end

@@ -1119,6 +1119,92 @@ ns.HandleCommand("sync show")
 check(Wow.output():find("spec 1", 1, true), "show lists the stored specs", Wow.output())
 
 --------------------------------------------------------------------------
+-- Alt sync: planning and diff
+--
+-- Bars 1-3 carry combat muscle memory, so positions must never move. These
+-- checks pin that down before any write path exists.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+local Sync = ns.AltSync
+
+local template = {
+    [1] = { type = "spell", id = 8092 },
+    [3] = { type = "spell", id = 15407 },
+}
+local shifted = {
+    [1] = { type = "spell", id = 8940 },
+    [2] = { type = "spell", id = 8092 },
+    [3] = { type = "spell", id = 15407 },
+}
+local ops = Sync:PlanBars(template, shifted)
+check(#ops == 2, "a shifted ability is placed back, not left where it is", #ops)
+check(ops[1].op == "place" and ops[1].slot == 1, "the plan targets the template's slot",
+    ops[1] and (ops[1].op .. " " .. tostring(ops[1].slot)))
+check(ops[2].op == "clear" and ops[2].slot == 2,
+    "a slot the template leaves empty is cleared, so the gap is real",
+    ops[2] and (ops[2].op .. " " .. tostring(ops[2].slot)))
+
+local same = Sync:PlanBars(template, template)
+check(#same == 0, "an identical layout needs no operations", #same)
+
+-- Nothing is ever renumbered: the operation list is keyed by the template's own
+-- slot numbers, whatever the target happens to hold.
+local far = { [30] = { type = "spell", id = 15407 } }
+local farOps = Sync:PlanBars(template, far)
+local slots = {}
+for _, entry in ipairs(farOps) do
+    slots[#slots + 1] = entry.slot
+end
+table.sort(slots)
+check(#slots == 3 and slots[1] == 1 and slots[2] == 3 and slots[3] == 30,
+    "operations stay on their own slots", table.concat(slots, ","))
+
+-- Macro identity is content, not index: the same macro on two characters sits
+-- at different indices (account pool vs character pool).
+Wow.macros = {
+    [2] = { name = "Fireball", body = "/cast Fireball" },
+    [121] = { name = "Fireball", body = "/cast Fireball" },
+    [122] = { name = "Fireball", body = "/cast Greater Fireball" },
+}
+local macroTemplate = { [4] = { type = "macro", id = 121 } }
+check(#Sync:PlanBars(macroTemplate, { [4] = { type = "macro", id = 2 } }) == 0,
+    "the same macro at another index needs no operation")
+local bodyOps = Sync:PlanBars(macroTemplate, { [4] = { type = "macro", id = 122 } })
+check(#bodyOps == 1 and bodyOps[1].op == "place",
+    "a macro with the same index but another body is replaced", #bodyOps)
+
+-- diff is read-only and speaks in slots.
+local ns = freshLoad()
+Wow.actionBar = {
+    [1] = { type = "spell", id = 8092 },
+    [3] = { type = "spell", id = 15407 },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.HandleCommand("sync template")
+Wow.clearMessages()
+ns.HandleCommand("sync diff")
+check(Wow.output():find("already match", 1, true),
+    "diff says so when the bars already match", Wow.output())
+
+Wow.actionBar = {
+    [1] = { type = "spell", id = 8092 },
+    [2] = { type = "item", id = 5512 },
+    [3] = { type = "spell", id = 8940 },
+}
+local storedBefore = ns.db.sync.templates["HUNTER"][1]
+Wow.clearMessages()
+ns.HandleCommand("sync diff")
+local diffOut = Wow.output()
+check(diffOut:find("slot  3: place spell 15407", 1, true),
+    "diff names the slot and what would be placed", diffOut)
+check(diffOut:find("slot  2: clear", 1, true),
+    "diff names the slot it would empty", diffOut)
+check(ns.db.sync.templates["HUNTER"][1] == storedBefore,
+    "diff changes nothing")
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 
