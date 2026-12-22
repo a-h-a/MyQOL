@@ -13,3 +13,4 @@ features/VaultTrackerWindow.lua
 features/VaultTracker.lua
 features/ProfessionTrackerWindow.lua
 features/ProfessionTracker.lua
+features/AltSync.lua

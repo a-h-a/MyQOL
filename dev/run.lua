@@ -834,6 +834,95 @@ check(target.added == 1, "FillDefaults adds missing values")
 check(target.nested.old == true and target.nested.fresh == true, "FillDefaults merges nested tables")
 
 --------------------------------------------------------------------------
+-- Alt sync probe
+--
+-- The probe is the only part of the feature that exists so far: it has to
+-- answer "are bars readable" without ever printing a value it cannot print.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.actionBar = {
+    [1] = { type = "spell", id = 133 },
+    [13] = { type = "macro", id = 3 },
+    [72] = { type = "spell", id = 999 },
+}
+Wow.knownSpells = { [999] = false }
+Wow.macroCounts = { 2, 1 }
+Wow.macros = {
+    { name = "Fireball", body = "/cast Fireball" },
+    { name = "Food", body = "/use Hearthstone" },
+}
+Wow.talents = {
+    canEdit = true, canChange = true, canAdd = true,
+    activeConfigID = 7, configIDs = { 7, 8 },
+    importString = string.rep("A", 120), serializationVersion = 2,
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+check(ns:GetCommands().sync ~= nil, "the sync command is registered while enabled")
+
+Wow.clearMessages()
+ns.HandleCommand("sync probe")
+local probe = table.concat(Wow.messages, "\n")
+check(probe:find("3 filled", 1, true), "the probe counts filled slots", probe)
+check(Wow.actionBarReads == 72, "the sweep covers all six pages", Wow.actionBarReads)
+check(probe:find("1 known, 1 not known", 1, true), "spell knowledge is checked", probe)
+check(probe:find("ID 253", 1, true), "the spec ID is reported, not just the index", probe)
+check(probe:find("(import would skip)", 1, true), "sample slots say what an import would skip", probe)
+check(probe:find("2 account, 1 character", 1, true), "macro counts are reported", probe)
+check(probe:find("import string 120 chars", 1, true), "the talent string is measured", probe)
+check(probe:find("verdict: bars readable", 1, true), "readable bars are called readable", probe)
+
+-- A client that marks bar contents secret is the outcome the whole design
+-- hinges on, and the probe must report it instead of raising.
+local ns = freshLoad()
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+Wow.secretActionFields = true
+Wow.talents = {
+    canEdit = false, changeError = "You can't do that right now.",
+    activeConfigID = 7, configIDs = { 7 }, importString = Wow.secret,
+    serializationVersion = 2,
+}
+_G.issecretvalue = function(value)
+    return value == Wow.secret
+end
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+Wow.clearMessages()
+ns.HandleCommand("sync probe")
+local blocked = table.concat(Wow.messages, "\n")
+check(blocked:find("verdict: bars unreadable", 1, true),
+    "secret bar values are reported as unreadable", blocked)
+check(blocked:find("unreadable (secret)", 1, true), "unreadable slots are counted", blocked)
+check(blocked:find("import string is", 1, true),
+    "a secret talent string is named, not printed", blocked)
+check(blocked:find("You can't do that right now.", 1, true),
+    "the client's own refusal text is shown", blocked)
+_G.issecretvalue = nil
+Wow.secretActionFields = false
+
+-- Nothing the probe reads is guaranteed to exist, so a bare client still has
+-- to produce a verdict.
+local ns = freshLoad()
+_G.GetActionInfo = nil
+_G.C_ActionBar = nil
+_G.C_SpellBook = nil
+_G.GetNumMacros = nil
+_G.GetSpecialization = nil
+_G.C_ClassTalents = nil
+_G.C_Traits = nil
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+Wow.clearMessages()
+ns.HandleCommand("sync probe")
+local bare = table.concat(Wow.messages, "\n")
+check(bare:find("GetActionInfo", 1, true) and bare:find("missing", 1, true),
+    "missing APIs are named", bare)
+check(bare:find("verdict: bars readable but empty", 1, true),
+    "a bare client still yields a verdict", bare)
+Wow.install()
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 

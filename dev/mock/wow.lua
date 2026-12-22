@@ -26,6 +26,31 @@ local Wow = {
     currencies = {},
     expansionLevel = 11,
     expansionNames = { [11] = "Midnight" },
+    -- action bars: slot -> { type =, id =, subType = }
+    actionBar = {},
+    actionBarReads = 0,
+    secretActionFields = false,  -- answer with a secret value instead of the id
+    secret = {},                 -- sentinel issecretvalue recognizes when installed
+    knownSpells = {},            -- spellID -> false means "not in the spellbook"
+    macroCounts = { 0, 0 },
+    macros = {},
+    inCombat = false,
+    cursorItem = nil,
+    playerLevel = 80,
+    specIndex = 1,
+    specName = "Beast Mastery",
+    specID = 253,
+    loadedAddons = {},
+    talents = {
+        canEdit = true,
+        canChange = true,
+        canAdd = true,
+        changeError = nil,
+        activeConfigID = nil,
+        configIDs = {},
+        importString = "",
+        serializationVersion = 2,
+    },
 }
 
 local FontStringMethods = {}
@@ -136,6 +161,7 @@ function Wow.reset()
     Wow.fontStrings = {}
     Wow.messages = {}
     Wow.timers = {}
+    Wow.actionBarReads = 0
 end
 
 function Wow.install()
@@ -217,6 +243,13 @@ function Wow.install()
             if field == "Version" then
                 return "0.1.0"
             end
+        end,
+        IsAddOnLoaded = function(name)
+            return Wow.loadedAddons[name] == true
+        end,
+        LoadAddOn = function(name)
+            Wow.loadedAddons[name] = true
+            return true
         end,
     }
 
@@ -365,6 +398,101 @@ function Wow.install()
     _G.C_Timer = {
         After = function(delay, callback)
             Wow.timers[#Wow.timers + 1] = { delay = delay, callback = callback }
+        end,
+    }
+
+    -- Action bars. GetActionInfo is an undocumented global the Blizzard action
+    -- buttons read too, which is exactly why the addon has to probe it.
+    _G.NUM_ACTIONBAR_PAGES = 6
+    _G.NUM_ACTIONBAR_BUTTONS = 12
+
+    _G.GetActionInfo = function(slot)
+        Wow.actionBarReads = Wow.actionBarReads + 1
+        local entry = Wow.actionBar[slot]
+        if not entry then
+            return nil
+        end
+        if Wow.secretActionFields then
+            return entry.type, Wow.secret, entry.subType
+        end
+        return entry.type, entry.id, entry.subType
+    end
+
+    _G.C_ActionBar = {
+        GetSpell = function(slot)
+            local entry = Wow.actionBar[slot]
+            return entry and entry.id
+        end,
+        HasAction = function(slot)
+            return Wow.actionBar[slot] ~= nil
+        end,
+        PutActionInSlot = function() end,
+    }
+
+    _G.PlaceAction = function() end
+    _G.C_Spell = { PickupSpell = function() end }
+    _G.PickupMacro = function() end
+    _G.C_Item = { PickupItem = function() end }
+    _G.C_SpellBook = {
+        IsSpellKnownOrInSpellBook = function(spellID)
+            return Wow.knownSpells[spellID] ~= false, spellID
+        end,
+    }
+
+    _G.MAX_ACCOUNT_MACROS = 120
+    _G.MAX_CHARACTER_MACROS = 30
+    _G.GetNumMacros = function()
+        return Wow.macroCounts[1], Wow.macroCounts[2]
+    end
+    _G.GetMacroInfo = function(index)
+        local macro = Wow.macros[index]
+        if not macro then
+            return nil
+        end
+        return macro.name, macro.icon, macro.body, macro.isCharacter
+    end
+
+    _G.InCombatLockdown = function()
+        return Wow.inCombat
+    end
+    _G.UnitHasVehicleUI = function() end
+    _G.C_Cursor = {
+        GetCursorItem = function()
+            return Wow.cursorItem
+        end,
+    }
+    _G.UnitLevel = function()
+        return Wow.playerLevel
+    end
+
+    _G.GetSpecialization = function()
+        return Wow.specIndex
+    end
+    _G.GetSpecializationInfo = function()
+        return Wow.specName, nil, nil, Wow.specID
+    end
+
+    _G.C_ClassTalents = {
+        CanEditTalents = function()
+            return Wow.talents.canEdit, Wow.talents.changeError
+        end,
+        CanChangeTalents = function()
+            return Wow.talents.canChange, Wow.talents.canAdd, Wow.talents.changeError
+        end,
+        GetActiveConfigID = function()
+            return Wow.talents.activeConfigID
+        end,
+        GetConfigIDsBySpecID = function()
+            return Wow.talents.configIDs
+        end,
+    }
+
+    _G.C_Traits = {
+        GenerateImportString = function()
+            return Wow.talents.importString
+        end,
+        GetLoadoutSerializationVersion = function()
+            return Wow.talents.serializationVersion
         end,
     }
 
