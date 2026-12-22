@@ -318,7 +318,7 @@ these two options gets picked:
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
-| `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, and whether each keeps its own action bars |
+| `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, whether each keeps its own action bars, and whether its talents are the ones you are running right now |
 
 ### The flow, with two sets
 
@@ -820,3 +820,31 @@ Lessons worth keeping:
   cannot be undone must be checked before anything is written, not after.
 - **The player's own actions are the safest trigger.** Playing the loadout you
   want to sync is free, reversible, and needs no API the client restricts.
+
+### Loadouts, third live read (2026-12-22, 16:14) — the list now says which loadout is live
+
+```
+spec 3 (258 Shadow): 2 loadout(s)
+  1. M+ [66156039] - own bars
+  2. Raid [66156040] (selected) - own bars
+  active now: config 25754, "Shadow" (active config, not a saved loadout) - not in the list above
+  selected saved loadout: config 66156040
+  2 of 2 saved loadout(s) keep their own bars, so playing one swaps its own set in
+  no set stored yet for: M+, Raid - play each one and its bars are captured
+```
+
+Read correctly: the spec ID is `258` (so the icon fileID problem stays fixed), the
+two loadouts are named with their config IDs, and the client still runs its base
+config `25754 "Shadow"` — as it always does, loadout or not.
+
+What this read could **not** answer is the question that decides a capture's key:
+is the character's live talent set one of these two? No marker on either line
+means "the talents match neither saved loadout", but a failed comparison and a
+genuine mismatch printed the same thing. Each line now ends with
+`, talents as now` or `, talents differ` (from `GenerateImportString` of the live
+config against each loadout's), and when the live string cannot be read at all the
+list says so instead of calling every loadout different.
+
+That is the difference between "you are on a layout you edited by hand, so this
+capture files under `shadow`" and "the client would not tell me, so the capture
+will guess" — two states that used to look identical.

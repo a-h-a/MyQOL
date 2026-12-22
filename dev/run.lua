@@ -1947,6 +1947,30 @@ check(unknownMeta:find("no set stored yet for: Dungeon, Raid", 1, true),
     "a config with no name is not invented in the to-do list", unknownMeta)
 Wow.talents.configIDs = { 7, 9 }
 
+-- Whether a loadout holds the live talents is what decides which set a capture
+-- is filed under, so each line says it: "no active marker" was a silence that
+-- looked the same as "you are running something else entirely".
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local talents = Wow.output()
+check(talents:find("1. Dungeon [7] |cff66ccff(active)|r - shared bars, talents as now", 1, true),
+    "the loadout holding the live talents says so", talents)
+check(talents:find("2. Raid [9] - |cffffaa00own bars|r, talents differ", 1, true),
+    "a loadout with other talents says they differ", talents)
+
+-- The comparison needs the live string. When the client will not produce one the
+-- list must say the attribution is unavailable, not call every loadout different
+-- (which reads as "you are on none of these").
+Wow.talents.importString = ""
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local unreadable = Wow.output()
+check(unreadable:find("the live talents are not readable", 1, true),
+    "an unreadable live string is named instead of guessed", unreadable)
+check(not unreadable:find("talents differ", 1, true),
+    "no loadout is called different when the live string is unknown", unreadable)
+Wow.talents.importString = string.rep("B", 105)
+
 ns.HandleCommand("sync save")
 check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
     "save names the loadout it captured", Wow.output())

@@ -2671,6 +2671,15 @@ function Sync:Loadouts()
     end
 
     local active = ActiveLoadout()
+    -- The live talents, read once: they are the only thing that says which saved
+    -- loadout the character is actually running, because the client keeps naming
+    -- the base config (see OwningLoadout). Comparing each loadout against this
+    -- turns "no active marker" into a readable answer instead of a silence.
+    local runningOk, runningID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
+    if not runningOk or Util.IsSecret(runningID) or type(runningID) ~= "number" or runningID <= 0 then
+        runningID = nil
+    end
+    local liveString = runningID and ImportStringOf(runningID) or nil
     -- Two answers, and they are not the same question: GetActiveConfigID is the
     -- config the character is running, GetLastSelectedSavedConfigID is the saved
     -- loadout the talent UI had selected for this spec. Printing both, next to
@@ -2709,8 +2718,17 @@ function Sync:Loadouts()
         if not current and selectedID == configID then
             marker = " |cff66ccff(selected)|r"
         end
-        ns:Print(("  %d. %s%s%s - %s"):format(index, name,
-            type(configID) == "number" and (" [%d]"):format(configID) or "", marker, bars))
+
+        -- Whether these are the talents the character is running. This is what
+        -- decides which set a capture is filed under, so it is worth a word.
+        local talents = ""
+        local theirString = liveString and ImportStringOf(configID) or nil
+        if theirString then
+            talents = (theirString == liveString) and ", talents as now" or ", talents differ"
+        end
+
+        ns:Print(("  %d. %s%s%s - %s%s"):format(index, name,
+            type(configID) == "number" and (" [%d]"):format(configID) or "", marker, bars, talents))
     end
 
     -- The client can have an active config that is not one of the saved
@@ -2725,6 +2743,9 @@ function Sync:Loadouts()
     end
     ns:Print(("  selected saved loadout: %s"):format(
         selectedID and ("config %d"):format(selectedID) or "|cffffaa00none|r"))
+    if not liveString then
+        ns:Print("  the live talents are not readable (C_Traits.GenerateImportString), so a capture cannot tell which loadout it belongs to")
+    end
 
     if ownBars > 0 then
         ns:Print(("  %d of %d saved loadout(s) keep their own bars, so playing one swaps its own set in; a capture records whichever set is live"):format(
