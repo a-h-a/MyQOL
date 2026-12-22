@@ -2140,22 +2140,30 @@ Wow.playerName = "Tester"
 Wow.playerClass = "HUNTER"
 Wow.actionBar = { [1] = { type = "spell", id = 133 } }
 Wow.talents = {
-    -- The working config, which is not a saved loadout: the normal state.
-    activeConfigID = 500,
-    configIDs = { 7, 9 },
+    -- The character runs a *saved loadout*, which is what a sweep needs: measured
+    -- live, the client refuses to switch back to an unsaved working config and the
+    -- character is left on the last loadout visited.
+    activeConfigID = 7,
+    configIDs = { 7, 9, 11 },
     configInfo = {
+        -- An unsaved working config: reachable by existing, not by loading.
         [500] = {
             name = "Beast Mastery", usesSharedActionBars = true,
             bars = { [1] = { type = "spell", id = 133 } },
         },
-        -- A loadout that keeps its own bars, so loading it swaps a set in.
+        -- The loadout being run, with its own bars.
         [7] = {
             name = "Dungeon", usesSharedActionBars = false,
-            bars = { [1] = { type = "spell", id = 34026 } },
+            bars = { [1] = { type = "spell", id = 133 } },
         },
-        -- A second loadout that shares the first one's bars.
+        -- A loadout that keeps a different set.
         [9] = {
             name = "Raid", usesSharedActionBars = false,
+            bars = { [1] = { type = "spell", id = 34026 } },
+        },
+        -- A loadout that shares the previous one's bars.
+        [11] = {
+            name = "Mythic", usesSharedActionBars = false,
             bars = { [1] = { type = "spell", id = 34026 } },
         },
     },
@@ -2178,15 +2186,30 @@ check(#Wow.talents.loadCalls == 0, "a refused sweep loads nothing", #Wow.talents
 
 Wow.playerName = "Tester"
 ns.HandleCommand("sync template")
-check(setOf(ns.db, "HUNTER", 1, "beast mastery") ~= nil,
+check(setOf(ns.db, "HUNTER", 1, "dungeon") ~= nil,
     "the template claims and captures the live working set")
+
+-- An unsaved working config cannot be switched back to, so it is refused before
+-- anything is touched rather than left behind after the walk.
+Wow.talents.activeConfigID = 500
+Wow.talents.loadCalls = {}
+Wow.clearMessages()
+ns.HandleCommand("sync sweep")
+local notASavedLoadout = Wow.output()
+check(notASavedLoadout:find("which is not a saved loadout", 1, true)
+    and notASavedLoadout:find("Activate a saved loadout", 1, true),
+    "a running config that is not a loadout cannot be swept", notASavedLoadout)
+check(#Wow.talents.loadCalls == 0,
+    "a sweep that cannot be undone loads nothing", #Wow.talents.loadCalls)
+Wow.talents.activeConfigID = 7
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
 
 Wow.clearMessages()
 ns.HandleCommand("sync sweep")
 local planned = Wow.output()
 check(planned:find("2 loadout(s) to visit", 1, true),
     "the sweep says how many loadouts it will visit", planned)
-check(planned:find('live set "Beast Mastery"', 1, true),
+check(planned:find('live set "Dungeon"', 1, true),
     "the live set is captured before anything is switched", planned)
 
 -- The sweep walks on a timer: one step per loadout, then the restore.
@@ -2199,33 +2222,34 @@ end
 local swept = Wow.output()
 check(#Wow.talents.loadCalls == 3, "each loadout is loaded once and the start config last",
     #Wow.talents.loadCalls)
-check(Wow.talents.loadCalls[1] == 7 and Wow.talents.loadCalls[2] == 9,
-    "the loadouts are visited in ID order", tostring(Wow.talents.loadCalls[1]))
-check(Wow.talents.loadCalls[3] == 500,
-    "the config this character started on is restored last", Wow.talents.loadCalls[3])
-check(Wow.talents.activeConfigID == 500,
+check(Wow.talents.loadCalls[1] == 9 and Wow.talents.loadCalls[2] == 11,
+    "the loadouts the character is not on are visited in ID order",
+    tostring(Wow.talents.loadCalls[1]))
+check(Wow.talents.loadCalls[3] == 7,
+    "the loadout this character started on is restored last", Wow.talents.loadCalls[3])
+check(Wow.talents.activeConfigID == 7,
     "the character ends up on the config it started on", Wow.talents.activeConfigID)
 check(Wow.actionBar[1] and Wow.actionBar[1].id == 133,
     "the bars are back to the working set", Wow.actionBar[1] and Wow.actionBar[1].id)
 
-check(swept:find('set "Dungeon": 1 slots, sig', 1, true)
+check(swept:find('set "Raid": 1 slots, sig', 1, true)
     and swept:find("different bars, so this loadout keeps its own set", 1, true),
     "a loadout with its own set is reported as different", swept)
-check(swept:find('set "Raid": 1 slots, sig', 1, true)
+check(swept:find('set "Mythic": 1 slots, sig', 1, true)
     and swept:find("same bars as the set before it", 1, true),
     "a loadout that shares the previous one's bars is reported as the same", swept)
-check(swept:find('restored config 500, "Beast Mastery"', 1, true)
+check(swept:find('back on config 7, "Dungeon"', 1, true)
     and swept:find("same bars", 1, true),
     "the restore names the config and confirms the bars came back", swept)
 check(swept:find("3 set(s) captured", 1, true),
     "the sweep counts the sets it stored", swept)
 
-check(setOf(ns.db, "HUNTER", 1, "dungeon") ~= nil
-    and setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
+    and setOf(ns.db, "HUNTER", 1, "mythic") ~= nil,
     "every loadout the sweep visited is stored as its own set")
-check(setOf(ns.db, "HUNTER", 1, "dungeon").bars[1].id == 34026,
+check(setOf(ns.db, "HUNTER", 1, "raid").bars[1].id == 34026,
     "a captured set holds that loadout's bars, not the working ones",
-    setOf(ns.db, "HUNTER", 1, "dungeon").bars[1].id)
+    setOf(ns.db, "HUNTER", 1, "raid").bars[1].id)
 
 -- Combat stops it before the first switch: nothing is half-done.
 Wow.talents.loadCalls = {}
@@ -2252,7 +2276,7 @@ end
 local refusedLoad = Wow.output()
 check(refusedLoad:find("You cannot change talents right now", 1, true),
     "a refused load is reported with the client's own words", refusedLoad)
-check(Wow.talents.loadCalls[#Wow.talents.loadCalls] == 500,
+check(Wow.talents.loadCalls[#Wow.talents.loadCalls] == 7,
     "the restore is still attempted after a refused load",
     Wow.talents.loadCalls[#Wow.talents.loadCalls])
 Wow.talents.loadResult = 3

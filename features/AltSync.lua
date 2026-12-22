@@ -2416,6 +2416,31 @@ end
 -- actually differ, rather than leaving an empty step in the report.
 local LOAD_NO_CHANGES = 1
 
+local SWEEP_POLL = 0.5
+local SWEEP_TIMEOUT = 10
+
+-- The client commits a loaded loadout asynchronously: the talent UI animates it,
+-- and the spells land seconds later. Measured live, a switch was still in flight
+-- after a two-second delay and its talent change arrived around four. Waiting for
+-- the result instead of sleeping a fixed time is what turns that into a read.
+local function WaitUntil(done, seconds, onFinished)
+    local attempts = math.max(1, math.floor(seconds / SWEEP_POLL))
+
+    local function tick(remaining)
+        if done() then
+            return onFinished(true)
+        end
+        if remaining <= 0 then
+            return onFinished(false)
+        end
+        C_Timer.After(SWEEP_POLL, function()
+            tick(remaining - 1)
+        end)
+    end
+
+    tick(attempts)
+end
+
 -- Why a sweep must not run at all. Switching talents is a real write to the
 -- character, so every reason to leave the client alone is a refusal up front
 -- rather than a half-finished walk through the loadouts.
@@ -2485,11 +2510,25 @@ local function SweepLoadouts()
     end
 
     -- The config to come back to. It is often not a saved loadout at all, which
-    -- is the normal state of a character, so the ID is taken from the client
-    -- rather than from the list.
+    -- is the normal state of a character — and the client cannot switch back to
+    -- one: measured live, LoadConfig on the unsaved working config answered Error,
+    -- and the character was left on the last loadout the sweep had visited, with
+    -- that loadout's talents committed. A running config that is not a saved
+    -- loadout is therefore a refusal, not a risk to take.
     local activeOk, startID = Call(C_ClassTalents.GetActiveConfigID)
     if not activeOk or Util.IsSecret(startID) or type(startID) ~= "number" or startID <= 0 then
-        ns:Print("cannot read the config this character is running, so there is nothing to restore to")
+        ns:Print("cannot read the config this character is running, so there is nothing to switch back to")
+        return
+    end
+
+    local savedStart = IsSavedLoadout(startID)
+    if savedStart == false then
+        ns:Print(("sweep refused: this character is running %s, which is not a saved loadout, and the client cannot switch back to an unsaved config. Activate a saved loadout in the talent UI (or save this layout as one) and sweep again"):format(
+            ConfigLabel(startID)))
+        return
+    end
+    if savedStart ~= true then
+        ns:Print("sweep refused: this client cannot say whether the running config is a saved loadout")
         return
     end
 
@@ -2516,18 +2555,34 @@ local function SweepLoadouts()
     local finish, visit
 
     -- Restoring is unconditional: whatever went wrong, the character goes back to
-    -- the config it was running. The signatures say whether the bars survived it.
+    -- the config it was running, and the wait is for the client to finish the
+    -- switch rather than for a fixed delay. The signature says whether the bars
+    -- survived it.
     finish = function(failure)
+        ns:Print(("  switching back to %s"):format(ConfigLabel(state.startID)))
         local loaded, reason = LoadConfigByID(state.startID)
-        C_Timer.After(SPEC_CAPTURE_DELAY, function()
+        if not loaded then
+            sweeping = false
+            ns:Print(("  |cffff5555could not switch back: %s; pick %s in the talent UI and check the bars|r"):format(
+                reason, ConfigLabel(state.startID)))
+            return
+        end
+
+        WaitUntil(function()
+            local ok, activeID = Call(C_ClassTalents.GetActiveConfigID)
+            if ok and activeID == state.startID then
+                return true
+            end
+            return LiveSignature() == state.startSignature
+        end, SWEEP_TIMEOUT, function(back)
             sweeping = false
             local now = LiveSignature()
-            if not loaded then
-                ns:Print(("  |cffff5555could not restore %s: %s; switch back in the talent UI|r"):format(
-                    ConfigLabel(state.startID), reason))
+            if not back then
+                ns:Print(("  |cffff5555the client did not get back to %s within %d s; pick it in the talent UI and check the bars|r"):format(
+                    ConfigLabel(state.startID), SWEEP_TIMEOUT))
                 return
             end
-            ns:Print(("  restored %s: sig %s (%s at the start)%s"):format(
+            ns:Print(("  back on %s: sig %s (%s at the start)%s"):format(
                 ConfigLabel(state.startID), now, state.startSignature,
                 now == state.startSignature and " - same bars" or " - |cffff5555the bars differ, check them|r"))
             if failure then
@@ -2549,23 +2604,29 @@ local function SweepLoadouts()
             return finish("combat started")
         end
 
+        local before = LiveSignature()
         local loaded, reason, result = LoadConfigByID(configID)
         if not loaded then
             ns:Print(("  %s: %s"):format(ConfigLabel(configID), reason))
             return visit()
         end
 
-        C_Timer.After(SPEC_CAPTURE_DELAY, function()
-            -- Did the client actually switch? A loadout whose talents match the
-            -- running config answers NoChangesNecessary and commits nothing, so
-            -- the bars on screen are still the previous set: capturing them here
-            -- would file one layout twice under two names.
+        -- Wait for the client to finish the load. Two signals, because the
+        -- answers differ per case: the running config ID becomes the loadout, or
+        -- the live bars changed. A loadout whose talents match the running config
+        -- gets a shorter wait — it answered NoChangesNecessary, so the only thing
+        -- that could still happen is a bar swap.
+        local seconds = (result == LOAD_NO_CHANGES) and (SWEEP_POLL * 4) or SWEEP_TIMEOUT
+        WaitUntil(function()
             local activeOk, activeID = Call(C_ClassTalents.GetActiveConfigID)
-            if activeOk and activeID ~= configID then
+            return (activeOk and activeID == configID) or LiveSignature() ~= before
+        end, seconds, function(switched)
+            if not switched then
                 ns:Print(("  %s: %s"):format(ConfigLabel(configID),
                     result == LOAD_NO_CHANGES
                         and "same talents as the running config, so the client committed nothing and the bars did not change - this loadout has no set of its own to capture"
-                        or "the client did not switch to it, so there is nothing to read"))
+                        or ("the client did not finish the switch within %d s, so there is nothing to read"):format(
+                            SWEEP_TIMEOUT)))
                 return visit()
             end
 

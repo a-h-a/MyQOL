@@ -106,27 +106,45 @@ character. The template owner never follows its own template.
 **Switching loadouts is done by the sweep, on demand only.** `C_ClassTalents.LoadConfig(configID, true)`
 loads a loadout the way the talent UI does, so a set that is not running can be
 read for a moment and captured (`/mq sync sweep`). It is never automatic: it
-changes the character's talents and bars for a couple of seconds each. Refusals
-come first and cover what would make the walk pointless or unsafe — not the
-template owner, combat, a vehicle/override/shapeshift/bonus bar, another
-bar-holding addon, or a client that says talents cannot be changed. The config
-this character was running is always restored, and the synced-bars signature is
-printed at the start and after the restore, so "the bars came back" is a
-comparison rather than a hope. If the client refuses a load, the sweep says so in
-the client's own words and carries on, since a loadout that cannot load is not a
-reason to abandon the ones that can. Two things worth knowing: a loadout whose
-bars are identical to the previous one is reported as *sharing* them (nothing new
-to store), and a set captured on a loadout that keeps its own bars is stamped as
-such, so `/mq sync apply` only puts it on an alt that runs a matching own-bars
-loadout — which is the loadout-mismatch guard doing its job.
+changes the character's talents and bars for a few seconds each. Refusals come
+first and cover what would make the walk pointless or unsafe — not the template
+owner, combat, a vehicle/override/shapeshift/bonus bar, another bar-holding
+addon, or a client that says talents cannot be changed.
 
-A third case is the one that decides whether any of this is needed: a loadout
-whose talents already match the running config makes the client answer
+**The character must be running a saved loadout, and that is not a detail.** The
+client only loads configs from `GetConfigIDsBySpecID`; the unsaved working config
+a character normally runs is not one of them, so `LoadConfig` on it answers
+`Error` and there is no way back. Measured live on the first run (14:40, priest
+the template character): the sweep visited two loadouts, could not restore the
+working config `25754 "Shadow"`, and left the character on the last loadout it
+visited — its talents committed seconds later (`You have unlearned [Dominate
+Mind]`, `You have learned a new spell: [Purify Disease]`). The sweep now refuses
+up front when the running config is not a saved loadout, naming it and saying to
+activate one first.
+
+**The wait is a poll, not a delay.** The same run showed a switch still in flight
+two seconds after `LoadConfig` returned, with the talent change landing around
+four. The sweep now polls the running config ID and the synced-bars signature
+every half second (up to ten) and captures only after one of them shows the
+switch landed; a loadout that answers `NoChangesNecessary` gets a shorter wait,
+because nothing is being committed. The restore is polled the same way, and the
+signature printed at the start and at the end is the comparison that says the bars
+came back. If the client refuses a load, the sweep says so in the client's own
+words and carries on, since a loadout that cannot load is not a reason to abandon
+the ones that can.
+
+Two more things worth knowing: a loadout whose bars are identical to the previous
+one is reported as *sharing* them (nothing new to store), and a set captured on a
+loadout that keeps its own bars is stamped as such, so `/mq sync apply` only puts
+it on an alt that runs a matching own-bars loadout — which is the loadout-mismatch
+guard doing its job.
+
+A loadout whose talents already match the running config makes the client answer
 `Enum.LoadConfigResult.NoChangesNecessary` and commit nothing, so the bars on
-screen never became that loadout's. The sweep checks the running config ID after
-each switch and reports that instead of capturing the previous set under a new
-name. A loadout saved from the live state is exactly that case, so the report is
-the honest answer to "do my loadouts hold different bars at all".
+screen never became that loadout's. The sweep reports that instead of capturing
+the previous set under a new name. A loadout saved from the live state is exactly
+that case — the live `M+` loadout answered it — so the report is the honest answer
+to "do my loadouts hold different bars at all".
 
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
@@ -726,3 +744,38 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   without it being a saved loadout. Different identities refuse; an unknown one
   (`nil`, including every record written before this stamp) never does.
 
+### Sweep, first live run (2026-12-22, 14:40) — it failed, and the failure is the specification
+
+Priest template character, spec 3 (Shadow), after re-importing the talents that
+were lost when TalentLoadoutManager was removed. Two saved loadouts, both
+reported as keeping their own bars:
+
+```
+sweep: PRIEST spec 3, 2 loadout(s) to visit; the live bars are captured first and config 25754, "Shadow" is restored at the end
+  live set "Shadow": 30 slots, sig 6ceca0d1
+  config 66156039, "M+": same talents as the running config, so the client committed nothing and the bars did not change - this loadout has no set of its own to capture
+  config 66156040, "Raid": the client did not switch to it, so there is nothing to read
+  could not restore config 25754, "Shadow": the client refused the switch; switch back in the talent UI
+You have unlearned [Dominate Mind].
+You have learned a new spell: [Purify Disease].
+```
+
+Three findings, each of which changed the code:
+
+1. **`M+` has no set of its own.** Saving a loadout copies the live talents, so
+   loading it back answers `NoChangesNecessary` and commits nothing. Whatever its
+   `usesSharedActionBars` flag says, there is no second layout in it to capture.
+2. **A two-second wait is too short.** `Raid` was still switching when the sweep
+   read the bars, and its talent commit landed around four seconds after the
+   call. The sweep now polls instead of sleeping.
+3. **An unsaved working config cannot be restored.** `LoadConfig(25754)` answered
+   `Error` because `25754 "Shadow"` is not in `GetConfigIDsBySpecID` — the client
+   only loads saved loadouts. The character was left on `Raid`: the two spell
+   lines are that loadout's talents being committed after the sweep had given up.
+   The sweep now refuses unless the running config is a saved loadout.
+
+Still unproven after this run: that a sweep on a saved-start config walks,
+captures and returns cleanly; that a private bar set really swaps in for a loadout
+that has one; and how long the client needs on a good connection (10 s timeout,
+0.5 s poll). The next run should start with the working layout *saved as a
+loadout* and active.
