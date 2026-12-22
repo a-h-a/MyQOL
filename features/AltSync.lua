@@ -286,15 +286,56 @@ local function DescribeLoadout(loadout)
     end
     local name = loadout.name and ("\"%s\""):format(loadout.name) or "unnamed config"
     if loadout.savedLoadout == false then
-        -- Not a saved loadout, so there is no checkbox to own a bar set: those
-        -- bars are the spec's.
-        return name .. " (not a saved loadout, so the spec's bars)"
+        -- Not a saved loadout, so there is no checkbox either way. Whether those
+        -- bars are the spec's shared set or something of its own is not
+        -- something the client answers, so it is not claimed.
+        return name .. " (active config, not a saved loadout)"
     end
     if type(loadout.sharedBars) ~= "boolean" then
         return name .. " (bar set unknown)"
     end
     return name .. (loadout.sharedBars and " (shared bars)" or " (own bars)")
 
+end
+
+-- Which action-bar set a config is looking at, as an identity that can be
+-- compared across characters:
+--
+--   "shared"           the spec's one set, used by a loadout that ticks the box
+--   "own:<name>"       a set that belongs to that loadout, named so the same
+--                      loadout on two characters compares equal
+--   "active"           the config the client reports as active without it being
+--                      one of the saved loadouts; it has no checkbox of its own
+--
+-- nil means "cannot tell", and nil never causes a refusal: an API that did not
+-- answer must not block a run.
+local function BarSetID(loadout)
+    if type(loadout) ~= "table" then
+        return nil
+    end
+    if loadout.savedLoadout == false then
+        return "active"
+    end
+    if loadout.savedLoadout ~= true or type(loadout.sharedBars) ~= "boolean" then
+        return nil
+    end
+    if loadout.sharedBars then
+        return "shared"
+    end
+    return "own:" .. tostring(loadout.name or loadout.configID or "?")
+end
+
+local function DescribeBarSet(id)
+    if id == "shared" then
+        return "spec's shared"
+    end
+    if id == "active" then
+        return "active config's"
+    end
+    if type(id) == "string" and id:find("^own:") then
+        return ("loadout \"%s\" own"):format(id:sub(5))
+    end
+    return "unknown"
 end
 
 --------------------------------------------------------------------------
@@ -554,26 +595,23 @@ end
 -- that predates the flag.
 local function LoadoutMismatch(record)
     local stored = type(record) == "table" and record.loadout or nil
-    -- Only a stamp taken from a *saved* loadout carries a bar set. Records
-    -- written before that distinction existed (no `savedLoadout` field) and
-    -- stamps from the unnamed active config never refuse, so an upgrade cannot
-    -- turn a working setup into a blocked one.
-    if type(stored) ~= "table" or stored.savedLoadout ~= true
-        or type(stored.sharedBars) ~= "boolean" then
+    local storedSet = BarSetID(stored)
+    if not storedSet then
+        -- Records written before the stamp existed carry no bar-set claim. They
+        -- were all captured on whatever bars the character had, so refusing them
+        -- would break working setups on upgrade; they stay permissive.
         return nil
     end
 
     local live = ActiveLoadout()
-    if type(live) ~= "table" or live.savedLoadout ~= true
-        or type(live.sharedBars) ~= "boolean" then
-        return nil
-    end
-    if live.sharedBars == stored.sharedBars then
+    local liveSet = BarSetID(live)
+    if not liveSet or liveSet == storedSet then
         return nil
     end
 
-    return ("the template was captured on %s but this character is on %s; bars are per loadout when a loadout keeps its own"):format(
-        DescribeLoadout(stored), DescribeLoadout(live))
+    return (("the template was captured on %s, which uses the %s bars, but this character is on %s, which uses the %s bars; activate the same loadout on both (or the spec's own set) and try again"):format(
+        DescribeLoadout(stored), DescribeBarSet(storedSet),
+        DescribeLoadout(live), DescribeBarSet(liveSet)))
 end
 
 -- Two different questions: IsSpellKnownOrInSpellBook asks about the spellbook,
@@ -2317,7 +2355,7 @@ function Sync:Loadouts()
     -- Otherwise the state is easy to misread: the list shows an own-bar loadout
     -- while the bars on screen are the spec's shared set.
     if type(active) == "table" and active.savedLoadout == false then
-        ns:Print("  you are not on a saved loadout now, so the bars on screen are the spec's own set")
+        ns:Print("  you are not on a saved loadout now: the bars on screen belong to the active config, not to one of these")
     end
 end
 

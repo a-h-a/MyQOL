@@ -547,4 +547,12 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   private sets are real and the remaining work is capturing per loadout; if the
   bars do not change, the leftover flag is inert and ticking "Use shared action
   bars" on it (or deleting it) is cosmetic cleanup.
+- **A loadout saved from the current bars reported "own bars" too.** The owner
+  saved the live set as a new loadout ("M+") and both saved loadouts read
+  `usesSharedActionBars = false`, which suggests private sets are the default in
+  12.1.7 and "shared" is the opt-in. The guard therefore compares bar-set
+  *identity* rather than the flag: `shared`, `own:<loadout name>` (same name on
+  two characters compares equal) or `active` for the config the client reports
+  without it being a saved loadout. Different identities refuse; an unknown one
+  (`nil`, including every record written before this stamp) never does.
 

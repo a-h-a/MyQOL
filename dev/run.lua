@@ -1833,7 +1833,7 @@ Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local unlisted = Wow.output()
 check(unlisted:find("active now: config 99", 1, true)
-    and unlisted:find("not a saved loadout, so the spec's bars", 1, true),
+    and unlisted:find("active config, not a saved loadout", 1, true),
     "an active config outside the saved list is named", unlisted)
 Wow.talents.activeConfigID = 7
 Wow.talents.configInfo[99] = nil
@@ -1880,8 +1880,7 @@ check(sameSet ~= nil or not tostring(sameSetReason):find("bar set", 1, true),
 -- A client that cannot report the flag never blocks.
 Wow.talents.configInfo[9] = nil
 local unknownReport, unknownReason = ns.AltSync:Apply(renamed)
-check(unknownReport ~= nil or not tostring(unknownReason):find("captured on", 1, true),
-    "an unknown bar-set flag does not block apply", unknownReason)
+check(unknownReport ~= nil, "an unknown bar-set flag does not block apply", unknownReason)
 
 -- Measured live: the client's active config can be one that is not a saved
 -- loadout at all, and its usesSharedActionBars reads false. Only a saved loadout
@@ -1898,12 +1897,15 @@ check(unsaved and unsaved.loadout and unsaved.loadout.sharedBars == nil,
     "an active config that is not a saved loadout claims no bar set",
     unsaved and unsaved.loadout and tostring(unsaved.loadout.sharedBars))
 
--- The alt is on a saved loadout with its own bars, the template came from the
--- unsaved active config: no claim on either side, so no refusal.
+-- Different sets on the two sides: the template came from the active config, the
+-- alt is on a saved loadout with its own bars. Writing there would put the wrong
+-- set's abilities on screen, so it refuses even though one side has no checkbox.
+Wow.talents.activeConfigID = 9
 Wow.talents.configInfo[9] = { name = "Raid", usesSharedActionBars = false }
 local unsavedReport, unsavedReason = ns.AltSync:Apply(unsaved)
-check(unsavedReport ~= nil or not tostring(unsavedReason):find("bars are per loadout", 1, true),
-    "a stamp from the unsaved active config never refuses", unsavedReason)
+check(unsavedReport == nil, "apply refuses the active config's set against a loadout's own set")
+check(tostring(unsavedReason):find('loadout "Raid" own', 1, true),
+    "the refusal names both bar sets", unsavedReason)
 
 -- Records written before the distinction existed have no savedLoadout field and
 -- must keep working rather than start refusing after an upgrade.
@@ -1913,7 +1915,7 @@ local legacy = {
     loadout = { configID = 7, name = "Dungeon", sharedBars = true },
 }
 local legacyReport, legacyReason = ns.AltSync:Apply(legacy)
-check(legacyReport ~= nil or not tostring(legacyReason):find("bars are per loadout", 1, true),
+check(legacyReport ~= nil or not tostring(legacyReason):find("which uses the", 1, true),
     "a stamp without savedLoadout never refuses", legacyReason)
 
 Wow.talents = {
