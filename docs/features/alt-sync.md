@@ -433,6 +433,32 @@ client reports **1 saved** loadout. The import-string storage does not depend on
 that number: it stands on the fact that the alt never had the loadout, and that
 loadout names are per character.
 
+### Verified in game, and not
+
+Verified on a live client (12.1.7, priest template character and one alt of the
+same class and spec), meaning a step ran in game and its result was read back:
+
+| Path | Evidence |
+| --- | --- |
+| capture (manual, logout, spec change) | 30 slots, 1 macro, signature stable across runs |
+| `diff` / plan | `19 to place, 3 to clear, 11 already match`, matching the record's 30 slots |
+| spell placement | 23 spells placed across two runs, `0 landed wrong` |
+| clearing a template hole | slots 68, 69, 71 emptied, the alt's old spells named in the report |
+| `PickupMacro` + reuse by name and body | slot 53 `MixPet`: `0 created, 1 reused` |
+| item skip | 4 items `not in the bags`, the alt's own actions left in place |
+| the spellbook check being advisory | `17`, `205364`, `9484` placed although the checks reject them |
+| the bars actually looking right | owner confirmed rows 1–3 match the template in game |
+
+Never run in game, so treat as unproven:
+
+- `CreateMacro` / `EditMacro` (`0 created` every time; delete the alt's macro and
+  apply to exercise it).
+- `undo`, and the `follow` opt-in (apply on login).
+- The refusal paths: combat, vehicle, cursor, main-bar page, another bar-holding
+  addon, bar-set mismatch, pages mismatch. Each is offline-tested only.
+- A class with no template (no apply) and a second class at all.
+- Whether a loadout that keeps its own bars really swaps a different set in.
+
 ### Still to check in-game
 
 0. **Before any of this: remove or disable the other bar holders.**
