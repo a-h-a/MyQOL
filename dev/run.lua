@@ -1931,6 +1931,22 @@ check(disagreed:find("gives two spec IDs: 136207", 1, true)
     "loadouts prints both spec IDs when the client disagrees", disagreed)
 Wow.specIDOverride = nil
 
+-- C_Traits.GetConfigInfo is documented MayReturnNothing, so a config can be in
+-- the spec's list with no metadata behind it. Unknown must stay unknown: printing
+-- it as shared would claim a set the client never described, and printing it as
+-- own would refuse every apply against it.
+Wow.talents.configIDs = { 7, 9, 12 }
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local unknownMeta = Wow.output()
+check(unknownMeta:find("3. unnamed [12] - bar set unknown", 1, true),
+    "a config with no metadata is listed without claiming a bar set", unknownMeta)
+check(unknownMeta:find("1 of 3 saved loadout(s) keep their own bars", 1, true),
+    "an unknown bar set counts as neither shared nor own", unknownMeta)
+check(unknownMeta:find("no set stored yet for: Dungeon, Raid", 1, true),
+    "a config with no name is not invented in the to-do list", unknownMeta)
+Wow.talents.configIDs = { 7, 9 }
+
 ns.HandleCommand("sync save")
 check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
     "save names the loadout it captured", Wow.output())

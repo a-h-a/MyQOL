@@ -233,6 +233,15 @@ an existing one by name and body before anything is created.
   (no API reaches another config's slots), while `GenerateImportString(configID)`
   takes any config, so talent strings could be captured for all loadouts in one
   pass where bars cannot.
+- **One read answers a config's metadata.**
+  `C_Traits.GetConfigInfo(configID)` returns the whole `TraitConfigInfo` —
+  `ID`, `type`, `name`, `treeIDs`, `usesSharedActionBars` — for **any** config ID,
+  applied or not. That is why a loadout can be named and classified while the
+  character is running something else: the live read above is only needed for the
+  *slots*. It is documented `MayReturnNothing` and its fields can be secret, so
+  the addon reads it through one helper and treats a missing answer as "unknown",
+  never as shared bars; `treeIDs` is not used, because two loadouts can share a
+  tree set and still differ in points, which is what the import string compares.
 - Write path: `C_Spell.PickupSpell` / `PickupMacro` / `C_Item.PickupItem` then
   `PlaceAction(slot)` or `C_ActionBar.PutActionInSlot(slot)`, out of combat.
 - **Bars belong to a spec, not to the character.** The action bar code has no

@@ -272,6 +272,31 @@ local function IsSavedLoadout(configID)
     return false
 end
 
+-- A config's own metadata, read without touching the character's talents.
+--
+-- `C_Traits.GetConfigInfo(configID)` answers `TraitConfigInfo { ID, type, name,
+-- treeIDs, usesSharedActionBars }` for any config ID, applied or not, which is
+-- what names a loadout and says which bar set it uses while the character is
+-- running something else entirely. It is documented `MayReturnNothing`, and the
+-- fields can come back secret, so a nil here means "the client did not say" —
+-- never "shared".
+local function ConfigMeta(configID)
+    local ok, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
+    if not ok or type(info) ~= "table" then
+        return nil, nil, false
+    end
+
+    local name, shared
+    if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
+        name = info.name
+    end
+    if not Util.IsSecret(info.usesSharedActionBars)
+        and type(info.usesSharedActionBars) == "boolean" then
+        shared = info.usesSharedActionBars
+    end
+    return name, shared, true
+end
+
 local function ImportStringOf(configID)
     local ok, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
     if not ok or type(importString) ~= "string" or importString == ""
@@ -349,8 +374,8 @@ local function ActiveLoadout()
     end
 
     local loadout = { configID = configID }
-    local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
-    if not infoOk or type(info) ~= "table" then
+    local name, shared, known = ConfigMeta(configID)
+    if not known then
         -- The client would not even name the config. That says nothing about
         -- whether it is a loadout, so the stamp stays unknown (nil), which is the
         -- answer that never refuses an apply.
@@ -360,15 +385,12 @@ local function ActiveLoadout()
         return loadout
     end
 
-    if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
-        loadout.name = info.name
-    end
+    loadout.name = name
 
     local saved = ownerID ~= nil or IsSavedLoadout(configID)
     loadout.savedLoadout = saved
-    if saved and not Util.IsSecret(info.usesSharedActionBars)
-        and type(info.usesSharedActionBars) == "boolean" then
-        loadout.sharedBars = info.usesSharedActionBars
+    if saved then
+        loadout.sharedBars = shared
     end
     return loadout
 end
@@ -2670,17 +2692,8 @@ function Sync:Loadouts()
 
     local ownBars, sharedBars = 0, 0
     for index, configID in ipairs(configIDs) do
-        local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
-        local name, shared = "unnamed", nil
-        if infoOk and type(info) == "table" then
-            if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
-                name = info.name
-            end
-            if not Util.IsSecret(info.usesSharedActionBars)
-                and type(info.usesSharedActionBars) == "boolean" then
-                shared = info.usesSharedActionBars
-            end
-        end
+        local metaName, shared = ConfigMeta(configID)
+        local name = metaName or "unnamed"
 
         local bars = "bar set unknown"
         if shared == true then
@@ -2727,9 +2740,7 @@ function Sync:Loadouts()
     local _, storedKeys = StoredSets(Db(), ClassFile(), specIndex)
     local missing = {}
     for _, configID in ipairs(configIDs) do
-        local infoOk, info = Call(C_Traits.GetConfigInfo, configID)
-        local name = infoOk and type(info) == "table" and not Util.IsSecret(info.name)
-            and type(info.name) == "string" and info.name ~= "" and info.name or nil
+        local name = ConfigMeta(configID)
         if name then
             local stored = false
             for _, key in ipairs(storedKeys or {}) do

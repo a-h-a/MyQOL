@@ -744,7 +744,15 @@ function Wow.install()
             if not info then
                 return nil
             end
-            return { name = info.name, usesSharedActionBars = info.usesSharedActionBars }
+            -- The documented TraitConfigInfo shape: ID and treeIDs are there even
+            -- though the addon only reads the name and the bar-set flag.
+            return {
+                ID = configID,
+                type = 1,
+                name = info.name,
+                treeIDs = info.treeIDs or {},
+                usesSharedActionBars = info.usesSharedActionBars,
+            }
         end,
         GetLoadoutSerializationVersion = function()
             return Wow.talents.serializationVersion
