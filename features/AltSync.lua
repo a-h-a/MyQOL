@@ -1186,6 +1186,34 @@ local function SameContent(left, right)
     return leftString == rightString
 end
 
+-- The other sets of this spec that hold exactly this layout — same pages, same
+-- slots, same macros, same talents — split by whether their stamp already named a
+-- saved loadout.
+--
+-- One layout can end up stored twice: a capture taken when the addon could not
+-- name the loadout (stamped `savedLoadout` nil or false, keyed after the spec's
+-- own config) and one taken when it could. Reading the stamp of the *stored*
+-- record is the only way to tell, because a capture running at logout cannot ask
+-- the client. Same layout is a strict comparison on purpose: two loadouts can
+-- hold identical bars and different talents, and those are two sets.
+--
+-- Two *named* loadouts can still hold the same layout (saving a loadout copies
+-- the live talents), which is why an ambiguous match is reported rather than used.
+local function SameLayoutSets(sets, record, skipKey)
+    local savedKeys, unnamedKeys = {}, {}
+    for key, other in pairs(sets) do
+        if key ~= skipKey and type(other) == "table" and SameContent(other, record) then
+            local stamp = other.loadout
+            if type(stamp) == "table" and stamp.savedLoadout == true then
+                savedKeys[#savedKeys + 1] = key
+            else
+                unnamedKeys[#unnamedKeys + 1] = key
+            end
+        end
+    end
+    return savedKeys, unnamedKeys
+end
+
 -- Records the active spec. Returns the stored record plus "stored"/"unchanged",
 -- or nil plus the reason it refused.
 function Sync:Capture(source)
@@ -1300,6 +1328,26 @@ function Sync:Capture(source)
         end
     end
 
+    -- One set, one record. A capture that cannot name its loadout is filed under
+    -- a set that already holds this exact layout, rather than inventing a second
+    -- name for one layout; a capture that can name it drops the unnamed copy.
+    local namedSaved = type(loadout) == "table" and loadout.savedLoadout == true
+    local namedKeys, unnamedKeys = SameLayoutSets(sets, record, record.setKey)
+    if not namedSaved then
+        -- Exactly one other set holds this layout: file the capture there. Any
+        -- more and the choice would be a guess between loadouts.
+        if #namedKeys + #unnamedKeys == 1 then
+            record.setKey = (#namedKeys == 1) and namedKeys[1] or unnamedKeys[1]
+            if type(sets[record.setKey].setName) == "string" then
+                record.setName = sets[record.setKey].setName
+            end
+        end
+    else
+        for _, key in ipairs(unnamedKeys) do
+            sets[key] = nil
+        end
+    end
+
     local existing = sets[record.setKey]
     if not record.specID and existing and type(existing.specID) == "number"
         and existing.specID > 0 then
@@ -1327,7 +1375,13 @@ function Sync:Capture(source)
         if type(record.specID) == "number" and record.specID > 0 then
             existing.specID = record.specID
         end
-        if record.loadout then
+        -- A stamp that names the loadout is the one worth keeping: a refresh can
+        -- come from a moment the client would not say (logout), and losing "this
+        -- layout belongs to Raid" to "bar set unknown" would make the next apply
+        -- refuse for no reason.
+        local keepsStamp = type(existing.loadout) == "table" and existing.loadout.savedLoadout == true
+            and (type(record.loadout) ~= "table" or record.loadout.savedLoadout ~= true)
+        if record.loadout and not keepsStamp then
             existing.loadout = record.loadout
             -- Renaming a loadout relabels the set rather than creating one, so
             -- the display name follows the client's answer.

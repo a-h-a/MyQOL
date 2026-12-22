@@ -2059,9 +2059,16 @@ check(unknownReport ~= nil, "an unknown bar-set flag does not block apply", unkn
 -- has a checkbox, so only a saved loadout can own a bar set: the flag is stamped
 -- only then, or the normal state would be recorded as "own bars" and every apply
 -- would refuse.
+--
+-- Bars that no stored set holds: a capture of the same layout as a set already
+-- stored is filed under that set (see "one set, one record"), which would hide
+-- the stamp this test is about.
 Wow.talents.activeConfigID = 99
 Wow.talents.configInfo[99] = { name = "Shadow", usesSharedActionBars = false }
+local keptBars = Wow.actionBar
+Wow.actionBar = { [1] = { type = "spell", id = 34026 } }
 local unsaved = ns.AltSync:Capture("manual")
+Wow.actionBar = keptBars
 check(unsaved and unsaved.loadout and unsaved.loadout.savedLoadout == false,
     "an active config that is not a saved loadout is stamped as such",
     unsaved and unsaved.loadout and tostring(unsaved.loadout.savedLoadout))
@@ -2202,7 +2209,10 @@ Wow.talents = {
     importString = "", serializationVersion = 2,
 }
 Wow.playerName = "Tester"
-Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+-- Bars that match no set already stored for this class: a capture of the same
+-- bars as an existing set is filed under that set's name now, which is a
+-- different test (see "one set, one record" below).
+Wow.actionBar = { [1] = { type = "spell", id = 34026 } }
 Wow.clearMessages()
 ns.HandleCommand("sync save")
 local beforeMigrate = setOf(MyQolDB, "HUNTER", 1, "active")
@@ -2283,26 +2293,57 @@ check(Wow.output():find('filed under set "Raid"', 1, true),
 check(setOf(ns.db, "HUNTER", 1, "shadow").bars ~= nil,
     "the working set is untouched by the loadout's capture")
 
--- Two loadouts can hold the same talents (a loadout saved from the live state is
--- a copy). Without the talent UI's selection there is no answer, so the capture
--- keeps the working config's name instead of guessing between them.
+-- The selection settles it: the talent UI is the player's own answer, so M+ gets
+-- its own record even though its layout is Raid's.
 Wow.talents.importStrings[11] = string.rep("R", 105)
-Wow.talents.lastSelectedConfigID = nil
-Wow.clearMessages()
-ns.HandleCommand("sync save")
-check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
-    and select(2, next(ns.db.sync.templates["HUNTER"][1])) ~= nil,
-    "an ambiguous match falls back to the working config's name")
-check(Wow.output():find('loadout "Shadow"', 1, true),
-    "the report names the working config when no loadout can be blamed", Wow.output())
-
--- The selection settles it: the talent UI is the player's own answer.
 Wow.talents.lastSelectedConfigID = 11
 Wow.clearMessages()
 ns.HandleCommand("sync save")
 check(Wow.output():find('filed under set "M+"', 1, true),
     "the selected loadout wins when several hold the live talents", Wow.output())
+check(setOf(ns.db, "HUNTER", 1, "m+") ~= nil,
+    "the selected loadout gets a set of its own", setOf(ns.db, "HUNTER", 1, "m+"))
+
+-- Now two stored sets hold this layout, and the capture cannot name itself: it is
+-- not filed into either of them (that would be a guess between two loadouts), so
+-- it keeps the working config's name.
+Wow.talents.activeConfigID = 25754
 Wow.talents.lastSelectedConfigID = nil
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil and setOf(ns.db, "HUNTER", 1, "m+") ~= nil,
+    "an ambiguous layout leaves both named sets where they are")
+check(Wow.output():find('loadout "Shadow"', 1, true),
+    "the report names the working config when no loadout can be blamed", Wow.output())
+
+-- One layout, one record. Measured live: the same 30 slots and the same talents
+-- were stored as both "Raid" and "Shadow", because one capture could not name the
+-- loadout. A capture that cannot name itself joins the set that already holds it,
+-- and a capture that can name it drops the unnamed copy.
+Wow.talents.importString = string.rep("Z", 105)
+Wow.talents.configIDs = {}
+ns.AltSync:Capture("manual")
+check(setOf(ns.db, "HUNTER", 1, "shadow") ~= nil
+    and setOf(ns.db, "HUNTER", 1, "shadow").talents.importString == string.rep("Z", 105),
+    "a capture that cannot name its loadout is filed under the working config",
+    setOf(ns.db, "HUNTER", 1, "shadow"))
+Wow.talents.configIDs = { 9 }
+Wow.talents.importStrings[9] = string.rep("Z", 105)
+ns.AltSync:Capture("manual")
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
+    and setOf(ns.db, "HUNTER", 1, "raid").talents.importString == string.rep("Z", 105),
+    "the named capture lands on its loadout", setOf(ns.db, "HUNTER", 1, "raid"))
+check(setOf(ns.db, "HUNTER", 1, "shadow") == nil,
+    "the unnamed copy of the same layout is dropped rather than kept beside it",
+    setOf(ns.db, "HUNTER", 1, "shadow"))
+
+-- The other direction: with the loadouts unreadable, the same layout joins the set
+-- that already holds it instead of inventing a second name for one layout.
+Wow.talents.configIDs = {}
+ns.AltSync:Capture("manual")
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil and setOf(ns.db, "HUNTER", 1, "shadow") == nil,
+    "a capture that cannot name its loadout joins the set holding that layout",
+    setOf(ns.db, "HUNTER", 1, "shadow"))
 
 -- A loadout of another spec's talents never matches the live string, so the two
 -- sets stay apart.

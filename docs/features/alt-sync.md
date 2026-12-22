@@ -164,6 +164,30 @@ A set captured on a loadout that keeps its own bars is stamped as such, so
 `/mq sync apply` only puts it on an alt that runs a matching own-bars loadout —
 which is the loadout-mismatch guard doing its job.
 
+**One set, one record.** A capture that cannot name its loadout (the client would
+not list the loadouts, a logout, or a layout that matches none of them) used to be
+filed under the spec's working config *in addition to* the set the same layout
+already had. The live report showed the result: spec 3 held `set "Raid"` and
+`set "Shadow"` with the same signature, the same 30 slots and the same 105-char
+talents — one layout under two names, and an alt asked to choose between them. So
+the store enforces the rule:
+
+- a capture that **can** name its loadout drops any *unnamed* record holding the
+  same layout (same pages, slots, macros **and** talents) — that copy says nothing
+  the named one does not;
+- a capture that **cannot** name its loadout joins a set that already holds exactly
+  that layout, rather than inventing a second name — but only when exactly one set
+  matches, because picking between two would be a guess;
+- two **named** loadouts holding the same layout stay two sets. Saving a loadout
+  copies the live talents, so this is normal, and the talent UI's selection is what
+  separates them.
+
+"Same layout" is deliberately strict: two loadouts can hold identical bars and
+different talents, and a capture of the working config's bars next to a loadout's
+own bars is two sets even when the slots look alike. The stamp of the *stored*
+record decides "unnamed", never a live query, because a capture at logout cannot
+ask the client anything.
+
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
 / `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes talents and bars
@@ -917,3 +941,33 @@ one signal or two are in play:
 `(named by the talent UI selection ...)` line is the normal path — which is still
 correct, because a bar set follows the applied loadout, but the docs above should
 then stop calling the talent match the primary answer.
+
+### Save and show, fifth read (2026-12-22, 16:23) — the set landed, twice
+
+`/mq sync save` said what it did:
+
+```
+spec 3: stored, 30 slots, 1 macro(s), talents 105 chars, loadout "Raid" (own bars), selected in the talent UI, filed under set "Raid"
+```
+
+and `/mq sync show` showed the flaw one line below it:
+
+```
+spec 1 (ID 256), set "Discipline": 29 slots sig 30fe8f55, ... captured 3h ago
+spec 3 (ID 258), set "Raid":   30 slots sig 6ceca0d1, ... captured just now
+spec 3 (ID 258), set "Shadow": 30 slots sig 6ceca0d1, loadout "Shadow" (bar set unknown), captured 1m ago (stale)
+```
+
+Two records, one signature, one layout. The `"Shadow"` copy was written a minute
+earlier, when the capture could not name the loadout, and nothing would ever
+overwrite it again. Hence the "one set, one record" rule above: on the next
+capture, a named record drops the unnamed copy of the same layout, and an unnamed
+capture joins the record that already holds it. The alternative — a
+`/mq sync forget <set>` command — was offered and declined in favour of the store
+keeping itself honest, so there is no delete command to learn.
+
+Open question carried over from the fourth read: both loadouts answer
+`talents differ` while one of them was applied, so it is still unknown whether a
+saved config ever serializes to the live string. That experiment is the next
+thing to run; nothing in the store depends on the answer, because the selection
+names the set either way.
