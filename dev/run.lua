@@ -864,6 +864,7 @@ Wow.talents = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 check(ns:GetCommands().sync ~= nil, "the sync command is registered while enabled")
 
 Wow.clearMessages()
@@ -871,7 +872,7 @@ ns.HandleCommand("sync probe")
 local probe = table.concat(Wow.messages, "\n")
 check(probe:find("3 of 36 filled", 1, true), "the probe counts filled slots in the synced bars", probe)
 check(Wow.actionBarReads == 36, "the sweep stops after the third bar", Wow.actionBarReads)
-check(probe:find("syncing 36 of 72 slots", 1, true), "the probe names the sync scope", probe)
+check(probe:find("syncing 36 slot(s)", 1, true), "the probe names the sync scope", probe)
 check(probe:find("1 known (0 granted outside the spellbook), 1 rejected", 1, true),
     "spell knowledge is checked", probe)
 check(probe:find("spell 999 rejected (base 111, inBook false, known false)", 1, true),
@@ -892,6 +893,7 @@ Wow.knownSpells = { [9484] = false }
 Wow.grantedSpells = { [9484] = true }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync probe")
 local granted = table.concat(Wow.messages, "\n")
@@ -916,6 +918,7 @@ Wow.spells = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync probe")
 local roleOut = table.concat(Wow.messages, "\n")
@@ -949,6 +952,7 @@ _G.issecretvalue = function(value)
 end
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync probe")
 local blocked = table.concat(Wow.messages, "\n")
@@ -974,6 +978,7 @@ _G.C_ClassTalents = nil
 _G.C_Traits = nil
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync probe")
 local bare = table.concat(Wow.messages, "\n")
@@ -1006,6 +1011,7 @@ Wow.talents = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 
 ns.HandleCommand("sync save")
 local record = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
@@ -1148,6 +1154,7 @@ Wow.specInfoUnavailable = true
 loadAddon()
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 check(next(ns.db.sync.specIDs["HUNTER"] or {}) == nil,
     "a zero spec ID is dropped from the cache", ns.db.sync.specIDs["HUNTER"] and 1)
 check(repaired.specID == nil, "a zero spec ID is cleared from the stored record",
@@ -1191,6 +1198,13 @@ check(Wow.output():find("spec 1", 1, true), "show lists the stored specs", Wow.o
 
 local ns = freshLoad()
 local Sync = ns.AltSync
+
+-- PlanBars walks whatever bars are configured, and these fixtures use slots
+-- 13-36, so the main bar's pages 1-3 are configured here instead of the default
+-- combat rows (1, 6, 5).
+Wow.fire("ADDON_LOADED", "MyQol")
+ns.db.sync = ns.db.sync or {}
+ns.db.sync.bars = { 1, 2, 3 }
 
 local template = {
     [1] = { type = "spell", id = 8092 },
@@ -1255,6 +1269,7 @@ Wow.actionBar = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 ns.HandleCommand("sync template")
 Wow.clearMessages()
 ns.HandleCommand("sync diff")
@@ -1287,16 +1302,76 @@ Wow.actionBar = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync slots")
 local slotsOut = Wow.output()
-check(slotsOut:find("bar 1, slots 1-12 (synced): 1=spell8092", 1, true),
-    "slots names the bar, its range and its first slot", slotsOut)
+check(slotsOut:find("Action Bar 1 (page 1), slots 1-12, synced: 1=spell8092", 1, true),
+    "slots names the bar, its page, its range and its first slot", slotsOut)
 check(slotsOut:find("13=spell121536", 1, true),
     "a macro-shaped spell is dumped as the spell it is", slotsOut)
-check(slotsOut:find("bar 4, slots 37-48 (per character): 37=item5512", 1, true),
-    "bars past the third are labelled per character", slotsOut)
-check(slotsOut:find("bar 6, slots 61-72", 1, true), "all six bars are dumped", slotsOut)
+check(slotsOut:find("Action Bar 4 (page 4), slots 37-48, not synced: 37=item5512", 1, true),
+    "a bar outside the configured set is labelled not synced", slotsOut)
+check(slotsOut:find("Action Bar 8 (page 15), slots 169-180", 1, true),
+    "every bar the client has is dumped", slotsOut)
+check(slotsOut:find("Action Bar 2 (page 6), slots 61-72", 1, true),
+    "the bar behind Edit Mode's \"Action Bar 2\" is page 6", slotsOut)
+
+--------------------------------------------------------------------------
+-- Alt sync: bar scope
+--
+-- The rows a player fights on are not slots 1-36: the client gives every bar
+-- frame its own action page (MultiBarBottomLeft is page 6, MultiBarBottomRight
+-- page 5), so "Action Bar 2" is slots 61-72 and "Action Bar 3" is 49-60. Getting
+-- this wrong synced two bars nobody can see, so the default, the command and the
+-- refusal that protects a template from another set are all pinned here.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerClass = "HUNTER"
+Wow.actionBar = {
+    [1] = { type = "spell", id = 133 },
+    [62] = { type = "spell", id = 8092 },
+    [30] = { type = "spell", id = 589 },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+Wow.clearMessages()
+ns.HandleCommand("sync bars")
+local barsOut = Wow.output()
+check(barsOut:find("bars synced: Action Bar 1, Action Bar 2, Action Bar 3 (36 slot(s))", 1, true),
+    "the default covers the three combat rows", barsOut)
+check(barsOut:find("2 - Action Bar 2 (slots 61-72)", 1, true),
+    "the listing names the slots each row answers to", barsOut)
+
+ns.HandleCommand("sync template")
+local scoped = ns.db.sync.templates["HUNTER"][1]
+check(scoped.pages and scoped.pages[1] == 1 and scoped.pages[2] == 6 and scoped.pages[3] == 5,
+    "the record is stamped with the bar set it was captured over")
+check(scoped.bars[62] and scoped.bars[62].id == 8092,
+    "a slot on Action Bar 2 is captured", scoped.bars[62] and scoped.bars[62].id)
+check(scoped.bars[30] == nil,
+    "a slot outside the configured bars is not captured")
+
+-- The set is configurable, and stored as pages so a record keeps its meaning.
+ns.HandleCommand("sync bars 1 2")
+check(ns.db.sync.bars[1] == 1 and ns.db.sync.bars[2] == 6,
+    "bars are stored as action pages, in the order asked for")
+
+Wow.clearMessages()
+ns.HandleCommand("sync diff")
+local mismatch = Wow.output()
+check(mismatch:find(
+    "captured over Action Bar 1, Action Bar 2, Action Bar 3 but this character syncs Action Bar 1, Action Bar 2",
+    1, true),
+    "a record from another bar set is refused, not planned against slots it never read",
+    mismatch)
+
+Wow.clearMessages()
+ns.HandleCommand("sync bars 9")
+check(Wow.output():find("is not a bar", 1, true),
+    "a bar number that does not exist is refused", Wow.output())
 
 --------------------------------------------------------------------------
 -- Alt sync: apply
@@ -1341,6 +1416,7 @@ Wow.actionBar = {
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 ns.HandleCommand("sync template")
 local record = ns.db.sync.templates["HUNTER"][1]
 check(record and record.bars[13] and record.bars[13].type == "macro",
@@ -1537,6 +1613,7 @@ Wow.actionBar = {
 Wow.interruptSlots = { [12] = true }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
 
 ns.HandleCommand("sync save")
 local hunter = ns.db.sync.templates["HUNTER"][1]

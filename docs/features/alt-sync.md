@@ -26,7 +26,8 @@ MyQolDB.sync = {
 
 record = {
     capturedAt = <time>, capturedBy = "<Name>-<Realm>", source = "logout"|"spec-change"|"manual",
-    specIndex  = 1, specID = 253, signature = "6bb2fa99", filled = 22,
+    specIndex  = 1, specID = 253, pages = { 1, 6, 5 },
+    signature  = "6bb2fa99", filled = 22,
     bars       = { [slot] = { type, id, subType, role } },
     macros     = { { index, name, icon, body }, ... },          -- only macros these bars use
     talents    = { importString, serializationVersion, configID, specID, specIndex },
@@ -39,14 +40,30 @@ action bars are per specialization in 12.x, and a talent loadout names its own
 spec. "Per class" is the user-facing promise; per class **and** spec is the
 storage layout.
 
-**Only the first three bars are synced** (slots 1–36: main bar, the two beside
-it). Bars 4–6 are where character-specific things live — consumables and flasks
-that depend on level and stock, hearthstones, profession tools, quest items.
-Copying those to an alt is wrong by design, not merely incomplete, so capture
-never reads them, `filled` never counts them, and the signature ignores them
-(rearranging a flask must not look like a template change). `SYNCED_BARS` in
-`features/AltSync.lua` is the single place to widen this, and each bar past the
-third would need a reason other than "it happened to be filled".
+**Only the combat bars are synced**, and which bars those are is explicit. They
+are *not* slots 1–36: each bar frame in the client carries its own action page and
+a button's slot is `(page - 1) * NUM_ACTIONBAR_BUTTONS + button`
+(`SecureActionButtonMixin:CalculateAction`). `MultiActionBars.xml` gives the frames
+these pages:
+
+| Edit Mode name | Frame | Page | Slots |
+| --- | --- | --- | --- |
+| Action Bar 1 | `ActionButton` | 1 | 1–12 |
+| Action Bar 2 | `MultiBarBottomLeft` | 6 | 61–72 |
+| Action Bar 3 | `MultiBarBottomRight` | 5 | 49–60 |
+| Action Bar 4 | `MultiBarLeft` | 4 | 37–48 |
+| Action Bar 5 | `MultiBarRight` | 3 | 25–36 |
+| Action Bar 6–8 | `MultiBar5/6/7` | 13/14/15 | 145–180 |
+
+The default set is Action Bars 1, 2 and 3 — the three rows the owner fights on —
+stored as pages `{1, 6, 5}`. `/mq sync bars` shows and changes it, in bar numbers.
+
+What is *not* in the default set is where character-specific things live —
+consumables and flasks (level- and stock-dependent), hearthstones, profession
+tools, quest items — so copying them to an alt would be wrong by design, not
+merely incomplete. A record is stamped with the set it was captured over, and a
+template captured over a different set is refused rather than planned against
+slots it never read (those slots would read as "template empty" and be cleared).
 
 ## Decisions
 
@@ -177,6 +194,7 @@ these two options gets picked:
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
+| `/mq sync bars` | which bars a template covers: shows the set, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 
 ## Positions are the product
 
@@ -246,19 +264,21 @@ a per-character "ignore this slot" list that drifts from reality.
 
 ### "My bar 3 did not change"
 
-Slot numbers are the client's (page `N` owns slots `N*12-11 .. N*12`); the rows a
-player sees are Edit Mode's. A UI with three stacked bars is not necessarily slots
-1–36 — the second and third rows can be any of the client's bars, and only slots
-1–36 are synced by design. `/mq sync slots` prints every slot with its bar, so the
-question is answered by a read instead of by comparing icons.
+Measured the hard way, on a live client: the row a player calls "bar 3" was empty
+on the alt after an apply that had reported 20 placements, all verified. The cause
+was this addon's own mapping, not the write path. The main bar, `MultiBarBottomLeft`
+and `MultiBarBottomRight` are pages 1, 6 and 5, so a player's three stacked rows
+are slots 1–12, 61–72 and 49–60 — while the addon was syncing 1–36, i.e. the main
+bar's *pages 2 and 3*, which no visible bar shows.
+
+`/mq sync slots` prints every bar with its page, its slot range and whether it is
+in the configured set, so this is answered by a read instead of by comparing
+icons. The same read also proves an apply: the row the addon wrote shows the
+template's charges and gaps, the rows it did not write still show the alt's own.
 
 A skipped slot is **cleared**, never left holding the alt's old ability: apply
 empties the slot before it lifts anything, so a slot it cannot fill ends up empty,
 and the report says so.
-
-`undo` runs the same code on the snapshot, with one difference: it does not
-record itself. An undo that stored its own state would be repeatable, and the
-second run would reapply the template instead of restoring anything.
 
 ## Capture rules
 
@@ -401,6 +421,12 @@ What that run settled:
   (Cannibalize) came back with an empty cursor: they are the templates' race, not
   this alt's. Slots left empty, run continued.
 - **Items are character-specific.** `137663` and `224552` were `not in the bags`.
+- **The bar mapping was wrong, and only the screenshots showed it.** `20 placed`
+  went to slots 1–36, of which only 1–12 are a row the player can see. The three
+  visible rows are pages 1, 6 and 5 (slots 1–12, 61–72, 49–60), so the synced set
+  became Action Bars 1–3 as pages `{1, 6, 5}` and configurable. `0 landed wrong`
+  was true and still not enough: a verified write into a bar nobody looks at is
+  still the wrong bar.
 - The macro half was **not** exercised: this spec's bars 1–3 hold no macro slots,
   so `CreateMacro` / `EditMacro` / `PickupMacro` have not run in-game yet. Putting
   one account macro on a bar-1 slot of the template character and applying is the

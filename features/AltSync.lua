@@ -6,9 +6,10 @@
 -- bar write.
 --
 -- Phase 2 is apply. An alt of the same class takes that layout either on demand
--- (`/mq sync apply`) or on login when it opts in (`/mq sync follow`). Bars 1-3
--- only: those three carry combat muscle memory, while bars 4-6 hold level- and
--- stock-dependent consumables that must stay per character.
+-- (`/mq sync apply`) or on login when it opts in (`/mq sync follow`). Only the
+-- configured bars are covered (Action Bars 1-3 by default): those carry combat
+-- muscle memory, while the rows past them hold level- and stock-dependent
+-- consumables that must stay per character.
 --
 -- Two client facts shape the code. Bars are per specialization and only the
 -- active spec is readable, so a template is stored per class *and* spec.
@@ -248,24 +249,155 @@ end
 -- Action bars
 --------------------------------------------------------------------------
 
--- A template covers the first three bars only: the main bar and the two
--- beside it, slots 1..36. Bars 4-6 are where character-specific things live -
--- consumables and flasks (level- and stock-dependent), hearthstones, profession
--- tools, quest items - so copying them to an alt would be wrong by design, not
--- merely incomplete. Widening this is a one-line change, but each bar past the
--- third needs a reason that is not "it happened to be filled".
-local SYNCED_BARS = 3
+-- The client's bars are **not** consecutive slot ranges. Each bar frame carries
+-- its own action page and a button's slot is
+--     (page - 1) * NUM_ACTIONBAR_BUTTONS + button
+-- (`SecureActionButtonMixin:CalculateAction`, Blizzard_FrameXML/SecureTemplates.lua),
+-- and `MultiActionBars.xml` gives the frames these pages:
+--
+--   MultiBarBottomLeft  6  -> slots  61- 72   Edit Mode "Action Bar 2"
+--   MultiBarBottomRight 5  -> slots  49- 60   Edit Mode "Action Bar 3"
+--   MultiBarLeft        4  -> slots  37- 48   Edit Mode "Action Bar 4"
+--   MultiBarRight       3  -> slots  25- 36   Edit Mode "Action Bar 5"
+--   MultiBar5/6/7      13/14/15 -> 145+       Edit Mode "Action Bar 6-8"
+--
+-- The first three rows a player sees are therefore slots 1-12, 61-72 and 49-60.
+-- Reading them as 1-36 is how the first live test "synced" two bars nobody can
+-- see, so the bars are named here and the set is configurable rather than
+-- derived from arithmetic.
+-- Bars past the third are where character-specific things live - consumables and
+-- flasks (level- and stock-dependent), hearthstones, profession tools, quest
+-- items - so the default covers the three combat rows and no more.
+local BARS = {
+    { name = "Action Bar 1", page = 1 },   -- ActionButton (the main bar)
+    { name = "Action Bar 2", page = 6 },   -- MultiBarBottomLeft
+    { name = "Action Bar 3", page = 5 },   -- MultiBarBottomRight
+    { name = "Action Bar 4", page = 4 },   -- MultiBarLeft
+    { name = "Action Bar 5", page = 3 },   -- MultiBarRight
+    { name = "Action Bar 6", page = 13 },  -- MultiBar5
+    { name = "Action Bar 7", page = 14 },  -- MultiBar6
+    { name = "Action Bar 8", page = 15 },  -- MultiBar7
+}
 
--- 6 pages of 12 buttons, page N owning slots N*12-11 .. N*12. Read from the
--- globals so a client that widens the bar is measured by its own numbers.
-local function BarDimensions()
-    return tonumber(NUM_ACTIONBAR_PAGES) or 6, tonumber(NUM_ACTIONBAR_BUTTONS) or 12
+-- The three rows most players fight with. Stored as pages, so a record keeps
+-- meaning even if the list above is ever reordered.
+local DEFAULT_BAR_PAGES = { 1, 6, 5 }
+
+local function PerBar()
+    return tonumber(NUM_ACTIONBAR_BUTTONS) or 12
 end
 
--- Returns how many slots a template covers, and how many the client has.
-local function SyncedSlots()
-    local pages, perPage = BarDimensions()
-    return math.min(SYNCED_BARS, pages) * perPage, pages * perPage
+local function BarByPage(page)
+    for _, bar in ipairs(BARS) do
+        if bar.page == page then
+            return bar
+        end
+    end
+    return nil
+end
+
+-- Configured bar pages, in the order they are listed for the player. A stored
+-- set is validated on read: junk is dropped rather than trusted. Any positive
+-- page is allowed, not only the named bars - the main bar has pages of its own
+-- (a druid's forms, a rogue's stealth), and a player who wants one synced should
+-- not be stopped by a name table.
+local function SyncedPages()
+    local db = Db()
+    local stored = db and db.bars
+    local pages, seen = {}, {}
+
+    if type(stored) == "table" then
+        for _, page in ipairs(stored) do
+            local valid = type(page) == "number" and page >= 1 and page == math.floor(page)
+            if valid and not seen[page] then
+                seen[page] = true
+                pages[#pages + 1] = page
+            end
+        end
+    end
+
+    if #pages == 0 then
+        for _, page in ipairs(DEFAULT_BAR_PAGES) do
+            pages[#pages + 1] = page
+        end
+    end
+    return pages
+end
+
+local function BarLabel(page)
+    local bar = BarByPage(page)
+    return bar and bar.name or ("page %d"):format(page)
+end
+
+-- Every synced slot, ascending, so a plan and a sweep walk the same list.
+local function SyncedSlotList()
+    local perBar = PerBar()
+    local slots = {}
+
+    for _, page in ipairs(SyncedPages()) do
+        local first = (page - 1) * perBar + 1
+        for slot = first, first + perBar - 1 do
+            slots[#slots + 1] = slot
+        end
+    end
+
+    table.sort(slots)
+    return slots
+end
+
+local function SamePages(left, right)
+    if type(left) ~= "table" or type(right) ~= "table" or #left ~= #right then
+        return false
+    end
+    for index, page in ipairs(left) do
+        if right[index] ~= page then
+            return false
+        end
+    end
+    return true
+end
+
+local function CopyPages(pages)
+    local copy = {}
+    for index, page in ipairs(pages) do
+        copy[index] = page
+    end
+    return copy
+end
+
+-- Records captured before the bar set was stamped covered slots 1-36, which the
+-- old code took for "the first three bars". Keeping that as the legacy answer is
+-- what lets an old record be refused instead of planned against new slots it says
+-- nothing about.
+local LEGACY_PAGES = { 1, 2, 3 }
+
+local function RecordPages(record)
+    if record and type(record.pages) == "table" and #record.pages > 0 then
+        return record.pages
+    end
+    return LEGACY_PAGES
+end
+
+local function PageList(pages)
+    local names = {}
+    for _, page in ipairs(pages) do
+        names[#names + 1] = BarLabel(page)
+    end
+    return table.concat(names, ", ")
+end
+
+-- nil when a record can be planned against the bars configured now, otherwise the
+-- sentence that says why not. Slots the record never looked at read as "the
+-- template leaves this empty" and would be cleared, so this is a refusal and not
+-- a warning.
+local function PagesMismatch(record)
+    local have = RecordPages(record)
+    local want = SyncedPages()
+    if SamePages(have, want) then
+        return nil
+    end
+    return ("the template was captured over %s but this character syncs %s; capture it again"):format(
+        PageList(have), PageList(want))
 end
 
 -- Two different questions: IsSpellKnownOrInSpellBook asks about the spellbook,
@@ -321,14 +453,14 @@ end
 -- Returns the slots that hold an action, plus counts. A secret slot is
 -- reported instead of stored: a partial template is worse than none.
 local function SweepBars()
-    local synced, available = SyncedSlots()
+    local list = SyncedSlotList()
     local slots = {}
     local stats = {
-        total = synced, available = available, filled = 0, secret = 0, spells = 0,
+        total = #list, filled = 0, secret = 0, spells = 0,
         known = 0, granted = 0, unknown = 0, unreadable = 0, interrupts = 0, skipped = {},
     }
 
-    for slot = 1, stats.total do
+    for _, slot in ipairs(list) do
         local ok, actionType, id, subType = Call(GetActionInfo, slot)
         if ok and actionType ~= nil then
             if Util.IsSecret(actionType) or Util.IsSecret(id) or Util.IsSecret(subType) then
@@ -377,12 +509,11 @@ end
 local TYPE_CODES = { spell = 1, macro = 2, item = 3, summon = 4, mount = 5 }
 
 local function Signature(bars)
-    local synced = SyncedSlots()
     local hash = 7
 
-    -- Only the synced slots: a consumable moved on bar 5 is not a template
+    -- Only the synced slots: a consumable moved on another bar is not a template
     -- change and must not look like one.
-    for slot = 1, synced do
+    for _, slot in ipairs(SyncedSlotList()) do
         local action = bars[slot]
         if action then
             local id = type(action.id) == "number" and action.id or 0
@@ -503,6 +634,9 @@ local function MacrosEqual(left, right)
 end
 
 local function SameContent(left, right)
+    if not SamePages(left.pages, right.pages) then
+        return false
+    end
     if not BarsEqual(left.bars, right.bars) or not MacrosEqual(left.macros, right.macros) then
         return false
     end
@@ -552,12 +686,17 @@ function Sync:Capture(source)
     end
     local specID = liveSpecID or CachedSpecID(classFile, specIndex)
 
+    -- The bar set is stamped into the record: a template captured over bars the
+    -- addon is no longer syncing says nothing about the slots it now covers, and
+    -- applying it would clear them. Comparing the stamp is what turns that into a
+    -- refusal instead of a wiped bar.
     local record = {
         capturedAt = time(),
         capturedBy = charKey,
         source = source or "manual",
         specIndex = specIndex,
         specID = specID,
+        pages = CopyPages(SyncedPages()),
         signature = Signature(bars),
         bars = bars,
         filled = stats.filled,
@@ -669,10 +808,14 @@ end
 --------------------------------------------------------------------------
 
 local function ProbeBars()
-    local synced, available = SyncedSlots()
-    local perPage = select(2, BarDimensions())
-    ns:Print(("  bars: syncing %d of %d slots (%d buttons per bar), bars 4-6 are per character")
-        :format(synced, available, perPage))
+    local pages = SyncedPages()
+    local names = {}
+    for _, page in ipairs(pages) do
+        names[#names + 1] = BarLabel(page)
+    end
+
+    ns:Print(("  bars: syncing %d slot(s) across %s, %d buttons per bar"):format(
+        #SyncedSlotList(), table.concat(names, ", "), PerBar()))
     ns:Print("  bar api: " .. table.concat({
         Report("GetActionInfo", type(GetActionInfo) == "function"),
         Report("C_ActionBar.GetSpell", Exists(C_ActionBar, "GetSpell")),
@@ -914,10 +1057,9 @@ local function SameMacro(leftIndex, rightIndex)
 end
 
 function Sync:PlanBars(templateBars, currentBars)
-    local synced = SyncedSlots()
     local ops = {}
 
-    for slot = 1, synced do
+    for _, slot in ipairs(SyncedSlotList()) do
         local want = Normalized(templateBars and templateBars[slot])
         local have = Normalized(currentBars and currentBars[slot])
 
@@ -1240,6 +1382,11 @@ function Sync:Apply(record)
         return nil, "the stored template is empty"
     end
 
+    local mismatch = PagesMismatch(record)
+    if mismatch then
+        return nil, mismatch
+    end
+
     local bars, stats = SweepBars()
     if stats.secret > 0 then
         return nil, ("%d current slot(s) came back secret"):format(stats.secret)
@@ -1306,12 +1453,29 @@ end
 -- slot numbers are the client's, and a player's visual rows are Edit Mode's, so
 -- the two have to be matched by a read someone can compare against what they see.
 function Sync:Slots()
-    local synced = SyncedSlots()
-    local pages, perPage = BarDimensions()
+    local perBar = PerBar()
+    local seen, listed = {}, {}
 
-    for bar = 1, pages do
-        local first = (bar - 1) * perPage + 1
-        local last = bar * perPage
+    for _, page in ipairs(SyncedPages()) do
+        seen[page] = true
+    end
+
+    -- Named bars first, then any configured page that has no frame of its own
+    -- (the main bar's extra pages), so a synced page is never invisible here.
+    local pages = {}
+    for _, bar in ipairs(BARS) do
+        pages[#pages + 1] = { page = bar.page, name = bar.name }
+        listed[bar.page] = true
+    end
+    for _, page in ipairs(SyncedPages()) do
+        if not listed[page] then
+            pages[#pages + 1] = { page = page, name = ("page %d"):format(page) }
+        end
+    end
+
+    for _, entry in ipairs(pages) do
+        local first = (entry.page - 1) * perBar + 1
+        local last = first + perBar - 1
         local parts = {}
 
         for slot = first, last do
@@ -1323,8 +1487,15 @@ function Sync:Slots()
             end
         end
 
-        ns:Print(("  bar %d, slots %d-%d (%s): %s"):format(
-            bar, first, last, last <= synced and "synced" or "per character",
+        -- A named bar shows the page it answers to; a bare page is its own name.
+        local label = entry.name
+        if BarByPage(entry.page) then
+            label = ("%s (page %d)"):format(entry.name, entry.page)
+        end
+
+        ns:Print(("  %s, slots %d-%d, %s: %s"):format(
+            label, first, last,
+            seen[entry.page] and "synced" or "not synced",
             table.concat(parts, " ")))
     end
 end
@@ -1343,6 +1514,12 @@ function Sync:Diff()
     if not template then
         ns:Print(("no template for %s spec %s; /mq sync show lists what exists"):format(
             classFile, Describe(specIndex)))
+        return
+    end
+
+    local mismatch = PagesMismatch(template)
+    if mismatch then
+        ns:Print(mismatch)
         return
     end
 
@@ -1656,6 +1833,48 @@ local function Undo()
         DescribeAge(snapshot.at)), { remember = false })
 end
 
+-- Which rows a template covers. Asked for in bar numbers, because that is what
+-- Edit Mode shows and what the player is looking at; stored as action pages,
+-- because that is what the client answers.
+local function SetBars(rest)
+    local db = Db()
+    if not db then
+        ns:Print("saved variables are not ready")
+        return
+    end
+
+    if type(rest) ~= "string" or rest:match("^%s*$") then
+        ns:Print(("bars synced: %s (%d slot(s))"):format(
+            PageList(SyncedPages()), #SyncedSlotList()))
+        ns:Print(("  bars 1-%d: /mq sync bars 1 2 3"):format(#BARS))
+        for index, bar in ipairs(BARS) do
+            ns:Print(("    %d - %s (slots %d-%d)"):format(
+                index, bar.name, (bar.page - 1) * PerBar() + 1, bar.page * PerBar()))
+        end
+        return
+    end
+
+    local pages = {}
+    for token in rest:gmatch("%S+") do
+        local number = tonumber(token)
+        local bar = number and BARS[number]
+        if not bar then
+            ns:Print(("bars: '%s' is not a bar; pick from 1-%d"):format(token, #BARS))
+            return
+        end
+        pages[#pages + 1] = bar.page
+    end
+
+    if #pages == 0 then
+        ns:Print("bars: nothing to set")
+        return
+    end
+
+    db.bars = pages
+    ns:Print(("bars now: %s (%d slot(s)); the template is captured again on its next save or logout"):format(
+        PageList(pages), #SyncedSlotList()))
+end
+
 local function ToggleFollow()
     local db = Db()
     local classFile = ClassFile()
@@ -1727,6 +1946,7 @@ local HELP = {
     "undo                 - put back the bars the last apply replaced",
     "follow               - toggle applying the template on login",
     "roles                - where each template puts its interrupt",
+    "bars                 - which bars a template covers (show, or set: 1 2 3)",
     "slots                - every action slot by bar, to match the UI to slot numbers",
 }
 
@@ -1735,13 +1955,13 @@ local function PrintHelp()
     for _, line in ipairs(HELP) do
         ns:Print("  " .. line)
     end
-    ns:Print("  bars 1-3 only; talents are captured but not applied yet")
+    ns:Print("  the template covers the bars listed by /mq sync bars; talents are captured but not applied yet")
 end
 
 ns:NewFeature({
     name = FEATURE,
     title = "Alt sync",
-    description = "Per-class bar, macro and talent templates (capture only)",
+    description = "Per-class bar, macro and talent templates",
     -- On by default so the probe and capture work without first finding the
     -- feature name.
     defaultEnabled = true,
@@ -1759,9 +1979,10 @@ ns:NewFeature({
         RepairSpecIDs()
         RememberCurrentSpec()
 
-        ns:RegisterCommand("sync", "Alt sync templates (capture only)", function(rest)
+        ns:RegisterCommand("sync", "Alt sync templates", function(rest)
             local verb = type(rest) == "string" and rest:match("^%s*(%S*)") or ""
             verb = (verb or ""):lower()
+            local restOfLine = type(rest) == "string" and rest:match("^%s*%S*%s*(.*)$") or nil
 
             if verb == "probe" then
                 Sync:Probe()
@@ -1769,6 +1990,8 @@ ns:NewFeature({
                 Save()
             elseif verb == "template" then
                 Claim()
+            elseif verb == "bars" then
+                SetBars(restOfLine)
             elseif verb == "show" then
                 Sync:Show()
             elseif verb == "diff" then
