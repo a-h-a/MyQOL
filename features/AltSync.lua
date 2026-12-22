@@ -151,6 +151,63 @@ local function SpecInfo(index)
     return specID, name
 end
 
+-- A loadout manager that keeps its own bars per talent loadout makes "one bar
+-- set per spec" false: the live bars then depend on the selected loadout, so a
+-- capture files one loadout's bars under the spec and an apply is undone the
+-- next time the loadout changes. This feature exists to replace that behaviour,
+-- so a loaded one is a hard refusal rather than a warning. The name is matched
+-- loosely, because forks ship under TalentLoadoutManager, TalentLoadoutManager_*
+-- and lowercase variants.
+local BAR_HOLDING_ADDON = "talentloadoutmanager"
+
+local function BarHoldingAddon()
+    local ok, count = Call(C_AddOns and C_AddOns.GetNumAddOns)
+    if not ok or Util.IsSecret(count) or type(count) ~= "number" then
+        return nil
+    end
+
+    for index = 1, count do
+        local nameOk, name = Call(C_AddOns.GetAddOnName, index)
+        if nameOk and not Util.IsSecret(name) and type(name) == "string"
+            and name:lower():find(BAR_HOLDING_ADDON, 1, true) then
+            local loadedOk, loadedOrLoading, loaded = Call(C_AddOns.IsAddOnLoaded, name)
+            if loadedOk and (loadedOrLoading == true or loaded == true) then
+                return name
+            end
+        end
+    end
+    return nil
+end
+
+-- Slots 1-12 are not fixed: ActionBarController_UpdateAll points the main bar's
+-- "actionpage" at the vehicle, override, temp-shapeshift (druid forms) or bonus
+-- bar page while one of those is active, so those twelve slots read and receive
+-- a different page than the character's own row 1. Capturing there would file a
+-- form's bar as row 1 and applying would write it over a real one, so both sides
+-- refuse instead. The multi-bars (25 and up) live on fixed pages and are safe in
+-- every state, but a half-synced record is worse than none.
+local function MainBarPageBlocker()
+    local states = {
+        { "HasVehicleActionBar", "in a vehicle" },
+        { "HasOverrideActionBar", "on an override action bar" },
+        { "HasTempShapeshiftActionBar", "in a shapeshift form" },
+        { "HasBonusActionBar", "on a bonus action bar" },
+    }
+
+    for _, state in ipairs(states) do
+        local ok, active = Call(C_ActionBar and C_ActionBar[state[1]])
+        if ok and active == true then
+            return state[2]
+        end
+    end
+
+    local ok, page = Call(C_ActionBar and C_ActionBar.GetActionBarPage)
+    if ok and not Util.IsSecret(page) and type(page) == "number" and page ~= 1 then
+        return ("on action bar page %d"):format(page)
+    end
+    return nil
+end
+
 --------------------------------------------------------------------------
 -- Saved data
 --
@@ -657,6 +714,17 @@ function Sync:Capture(source)
         return nil, "cannot read bars in combat"
     end
 
+    local pageProblem = MainBarPageBlocker()
+    if pageProblem then
+        return nil, "cannot read bars while " .. pageProblem
+    end
+
+    local barHoldingAddon = BarHoldingAddon()
+    if barHoldingAddon then
+        return nil, ("cannot read bars while %s is loaded; it keeps its own bars per loadout"):format(
+            barHoldingAddon)
+    end
+
     local classFile = ClassFile()
     local charKey = CharKey()
     local specIndex = CurrentSpec()
@@ -1130,6 +1198,16 @@ local function CanWrite()
     end
     if UnitHasVehicleUI and UnitHasVehicleUI("player") then
         return false, "in a vehicle"
+    end
+
+    local pageProblem = MainBarPageBlocker()
+    if pageProblem then
+        return false, pageProblem
+    end
+
+    local barHoldingAddon = BarHoldingAddon()
+    if barHoldingAddon then
+        return false, ("%s is loaded and keeps its own bars per loadout"):format(barHoldingAddon)
     end
 
     local ok, cursorType = Call(GetCursorInfo)

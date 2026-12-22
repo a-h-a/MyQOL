@@ -1678,6 +1678,102 @@ check(ns.db.sync.templates["HUNTER"][1].previous == nil,
     "backfilling a role does not stack a revision")
 
 --------------------------------------------------------------------------
+-- Alt sync: the main bar is page-driven
+--
+-- Slots 1-12 are not fixed slots: while a vehicle, override, druid form (temp
+-- shapeshift) or bonus bar is up, MainActionBar is pointed at another page. A
+-- capture there would file that page as row 1, and an apply would write a
+-- template's row 1 over it, so both sides refuse while it lasts.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Druid"
+Wow.actionBar = { [1] = { type = "spell", id = 5176 }, [13] = { type = "spell", id = 8921 } }
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
+
+Wow.actionBarState.shapeshift = true
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"] == nil, "a form's bar is not captured")
+check(Wow.output():find("shapeshift form", 1, true),
+    "the refusal names the form", Wow.output())
+Wow.actionBarState.shapeshift = false
+
+Wow.actionBarState.page = 7
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"] == nil, "a bonus page number is not captured")
+check(Wow.output():find("bar page 7", 1, true),
+    "the refusal names the page", Wow.output())
+Wow.actionBarState.page = 1
+
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+local druidRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+check(druidRecord ~= nil, "the normal page captures", Wow.output())
+
+-- The write side refuses for the same reason: placing while a form is up would
+-- land the template's row 1 on the form's bar.
+Wow.actionBarState.bonus = true
+local appliedPage, pageReason = ns.AltSync:Apply(druidRecord)
+check(appliedPage == nil, "apply refuses while a bonus bar is up")
+check(pageReason and pageReason:find("bonus action bar", 1, true),
+    "the apply refusal names the state", pageReason)
+Wow.actionBarState.bonus = false
+
+-- A client without the API reads as "no page information", never as blocked.
+_G.C_ActionBar = nil
+local bareReport, bareReason = ns.AltSync:Apply(druidRecord)
+check(bareReport ~= nil or not tostring(bareReason):find("bar", 1, true),
+    "a client without C_ActionBar is not blocked by the page guard", bareReason)
+Wow.install()
+Wow.actionBar = {}
+Wow.clearMessages()
+
+--------------------------------------------------------------------------
+-- Alt sync: another addon holding the bars
+--
+-- A loadout manager with per-loadout bars makes "one bar set per spec" false,
+-- and this feature replaces that behaviour, so its presence is a hard refusal.
+-- The match is loose so forks and lowercase names are caught too.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Druid"
+Wow.playerClass = "HUNTER"
+Wow.actionBar = { [1] = { type = "spell", id = 5176 } }
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
+
+Wow.installedAddons = { "MyQol", "TalentLoadoutManager_Continued" }
+Wow.loadedAddons["TalentLoadoutManager_Continued"] = true
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"] == nil, "a per-loadout bar addon blocks capture")
+check(Wow.output():find("TalentLoadoutManager_Continued is loaded", 1, true),
+    "the capture refusal names the addon", Wow.output())
+
+-- Installed but disabled is not a blocker: the bars it would swap are ours.
+Wow.loadedAddons["TalentLoadoutManager_Continued"] = nil
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+local loadoutRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+check(loadoutRecord ~= nil, "a disabled loadout manager does not block capture", Wow.output())
+
+Wow.loadedAddons["TalentLoadoutManager_Continued"] = true
+local blockedReport, blockedReason = ns.AltSync:Apply(loadoutRecord)
+check(blockedReport == nil, "apply is refused while a per-loadout bar addon is loaded")
+check(tostring(blockedReason):find("per loadout", 1, true),
+    "the apply refusal says why", blockedReason)
+Wow.installedAddons = { "MyQol" }
+Wow.loadedAddons["TalentLoadoutManager_Continued"] = nil
+Wow.actionBar = {}
+Wow.clearMessages()
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 

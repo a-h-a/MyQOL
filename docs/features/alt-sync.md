@@ -151,6 +151,28 @@ an existing one by name and body before anything is created.
   `N` owning `N*12-11 .. N*12` (`Blizzard_ActionBar/Shared/ActionButtonUtil.lua`).
 - Write path: `C_Spell.PickupSpell` / `PickupMacro` / `C_Item.PickupItem` then
   `PlaceAction(slot)` or `C_ActionBar.PutActionInSlot(slot)`, out of combat.
+- **Bars belong to a spec, not to the character.** The action bar code has no
+  spec logic at all (no `GetSpecialization` anywhere in `Blizzard_ActionBar*`),
+  so the swap is server-side: each character keeps a bar set per active spec and
+  the client is simply handed the current one. Edit Mode agrees — it re-reads
+  `C_EditMode.GetLayouts()` on `PLAYER_SPECIALIZATION_CHANGED` and announces the
+  layout change (`Blizzard_EditMode/Shared/EditModeManager.lua`). That is why a
+  template is keyed per class *and* spec index, and why capture after a spec
+  change waits 2 s for the server to swap the bars.
+- **Slots 1-12 are page-driven, the multi-bars are not.** There is one set of
+  `NUM_ACTIONBAR_PAGES * NUM_ACTIONBAR_BUTTONS` slots; a button reads slot
+  `(page - 1) * 12 + button`. `ActionBarController_UpdateAll`
+  (`Blizzard_ActionBarController/ActionBarController.lua`) only re-points the
+  *main* bar's `actionpage` attribute: vehicle → `GetVehicleBarIndex()`, override
+  → `GetOverrideBarIndex()`, temp shapeshift (druid forms) →
+  `GetTempShapeshiftBarIndex()`, otherwise `GetActionBarPage()` (the bonus bar
+  index while one is active). MultiBar pages 3, 4, 5, 6, 13, 14, 15 are fixed.
+  So while a form, vehicle or bonus bar is up, slots 1-12 hold *that page*, not
+  the character's row 1 — capture and apply both refuse
+  (`HasVehicleActionBar` / `HasOverrideActionBar` / `HasTempShapeshiftActionBar`
+  / `HasBonusActionBar` / `GetActionBarPage() ~= 1`). Without the guard a druid
+  capturing in cat form would file the form bar as row 1 and stamp it onto every
+  alt.
 - Talents: `C_Traits.GenerateImportString(configID)` exports;
   `C_ClassTalents.ImportLoadout(configID, entries, name, importString)` imports
   and takes `(success, errorString)`. `entries` is **not** the string: it is a
@@ -299,8 +321,19 @@ message the player sees:
 - if **any** slot is secret — a partial template is worse than none;
 - if no slot is filled, or the character cannot be identified;
 - if the spec changes between the start and end of the sweep;
+- while the main bar is pointed at another page: a vehicle, an override bar, a
+  druid form (temp shapeshift) or a bonus bar makes slots 1-12 hold *that* page,
+  so they would be filed as row 1;
+- while a loadout manager that keeps its own bars per loadout is loaded
+  (`TalentLoadoutManager` and forks, matched by name). It is a hard refusal, not
+  a warning: the bars on screen then belong to the selected loadout, and this
+  feature exists to replace exactly that. Installed-but-disabled is fine;
 - if another character owns the class template (`save` refuses; `template`
   takes over on purpose).
+
+`apply` refuses for the same reasons it cannot write (combat, vehicle, cursor,
+page, loadout manager) before its first write, plus a record whose bar set no
+longer matches the configured one.
 
 An unchanged layout does not stack revisions: the record's `capturedAt` moves,
 `previous` stays as it was. A changed layout pushes one revision into
@@ -375,6 +408,11 @@ that number: it stands on the fact that the alt never had the loadout, and that
 loadout names are per character.
 
 ### Still to check in-game
+
+0. **Before any of this: disable TalentLoadoutManager** (or its per-loadout bar
+   swap). While it is loaded, capture and apply refuse by name, because the bars
+   it can swap belong to the selected loadout rather than to the spec. Installed
+   but disabled is fine — that is the state to test in.
 
 Capture:
 

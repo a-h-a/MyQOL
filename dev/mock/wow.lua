@@ -37,6 +37,15 @@ local Wow = {
     cooldowns = {},              -- cooldownID -> { spellID =, category = }
     cooldownCategories = {},     -- category value -> { cooldownID, ... }
     interruptSlots = {},         -- slot -> true for C_ActionBar.IsInterruptAction
+    -- Which page the main bar is pointed at: the guards read this the way the
+    -- client does, so a test can put the character in a form or a vehicle.
+    actionBarState = {
+        page = 1,
+        vehicle = false,
+        override = false,
+        shapeshift = false,
+        bonus = false,
+    },
     baseSpells = {},             -- spellID -> base spell ID for the probe
     macroCounts = { 0, 0 },
     macros = {},
@@ -54,6 +63,9 @@ local Wow = {
     specName = "Beast Mastery",
     specID = 253,
     loadedAddons = {},
+    -- What the client lists as installed: C_AddOns.GetAddOnName walks this, which
+    -- is how the bar-holding-addon guard finds forks it does not know by name.
+    installedAddons = { "MyQol" },
     talents = {
         canEdit = true,
         canChange = true,
@@ -260,6 +272,12 @@ function Wow.install()
         IsAddOnLoaded = function(name)
             return Wow.loadedAddons[name] == true
         end,
+        GetNumAddOns = function()
+            return #Wow.installedAddons
+        end,
+        GetAddOnName = function(index)
+            return Wow.installedAddons[index]
+        end,
         LoadAddOn = function(name)
             Wow.loadedAddons[name] = true
             return true
@@ -455,6 +473,21 @@ function Wow.install()
         -- Per slot, from the client: no table of interrupt spell IDs needed.
         IsInterruptAction = function(slot)
             return Wow.interruptSlots[slot] == true
+        end,
+        GetActionBarPage = function()
+            return Wow.actionBarState.page
+        end,
+        HasVehicleActionBar = function()
+            return Wow.actionBarState.vehicle
+        end,
+        HasOverrideActionBar = function()
+            return Wow.actionBarState.override
+        end,
+        HasTempShapeshiftActionBar = function()
+            return Wow.actionBarState.shapeshift
+        end,
+        HasBonusActionBar = function()
+            return Wow.actionBarState.bonus
         end,
         PutActionInSlot = function(slot)
             return _G.PlaceAction(slot)
