@@ -1897,9 +1897,12 @@ local function Save()
         return
     end
 
-    ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s"):format(
+    -- The loadout belongs in the report: bars captured on a loadout that keeps
+    -- its own set describe that set, not the spec's.
+    ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s, loadout %s"):format(
         Describe(record.specIndex), message, record.filled or 0, #(record.macros or {}),
-        record.talents and ("%d chars"):format(#record.talents.importString) or "none"))
+        record.talents and ("%d chars"):format(#record.talents.importString) or "none",
+        DescribeLoadout(record.loadout)))
 end
 
 local function Claim()
@@ -1925,8 +1928,9 @@ local function Claim()
     -- failed read is visible instead of being discovered next session.
     local record, message = Sync:Capture("manual")
     if record then
-        ns:Print(("captured spec %s: %s, %d slots"):format(
-            Describe(record.specIndex), message, record.filled or 0))
+        ns:Print(("captured spec %s: %s, %d slots, loadout %s"):format(
+            Describe(record.specIndex), message, record.filled or 0,
+            DescribeLoadout(record.loadout)))
     else
         ns:Print("capture failed: " .. tostring(message))
     end
@@ -2224,6 +2228,7 @@ function Sync:Loadouts()
         specName and (" " .. specName) or "", #configIDs))
 
     local ownBars, sharedBars = 0, 0
+    local activeListed = false
     for index, configID in ipairs(configIDs) do
         local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
         local name, shared = "unnamed", nil
@@ -2247,8 +2252,20 @@ function Sync:Loadouts()
         end
 
         local current = (type(active) == "table" and active.configID == configID)
+        activeListed = activeListed or current
         ns:Print(("  %d. %s%s - %s"):format(index, name,
             current and " |cff66ccff(active)|r" or "", bars))
+    end
+
+    -- The client can have an active config that is not one of the saved
+    -- loadouts, and the API it answers with is what a capture stamps, so say so
+    -- instead of leaving a list with no marker on it.
+    if type(active) == "table" then
+        ns:Print(("  active now: config %d, %s%s"):format(
+            active.configID, DescribeLoadout(active),
+            activeListed and "" or " (not one of the saved loadouts above)"))
+    else
+        ns:Print("  active now: the client did not name an active loadout")
     end
 
     if ownBars > 0 then

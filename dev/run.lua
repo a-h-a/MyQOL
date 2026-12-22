@@ -1824,7 +1824,23 @@ check(listed:find("2. Raid - |cffffaa00own bars|r", 1, true),
 check(listed:find("1 of 2 loadout(s) keep their own bars", 1, true),
     "loadouts says how many sets there are to capture", listed)
 
+-- The active config is not always one of the saved loadouts. A list with no
+-- marker anywhere would be unreadable, and a capture stamps the active config,
+-- so the active one is always named.
+Wow.talents.activeConfigID = 99
+Wow.talents.configInfo[99] = { name = "Edited", usesSharedActionBars = false }
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local unlisted = Wow.output()
+check(unlisted:find("active now: config 99", 1, true)
+    and unlisted:find("not one of the saved loadouts above", 1, true),
+    "an active config outside the saved list is named", unlisted)
+Wow.talents.activeConfigID = 7
+Wow.talents.configInfo[99] = nil
+
 ns.HandleCommand("sync save")
+check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
+    "save names the loadout it captured", Wow.output())
 local loadoutRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
 check(loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name == "Dungeon",
     "the record stamps the active loadout", loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name)

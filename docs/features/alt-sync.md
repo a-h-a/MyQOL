@@ -504,3 +504,28 @@ What that run settled:
   one account macro on a bar-1 slot of the template character and applying is the
   test for that path.
 
+### Loadouts, first live read (2026-12-22)
+
+`/mq sync loadouts` on the priest template (spec 3, Shadow) answered:
+
+```
+spec 3 (258 Shadow): 1 loadout(s)
+  1. TalentLoadoutManager - own bars
+  1 of 1 loadout(s) keep their own bars; ...
+```
+
+That loadout is **TalentLoadoutManager's own leftover**: the addon created a
+loadout named after itself with private bars so it could swap a set per loadout.
+Removing the addon does not remove the loadout, so the character still has one
+loadout that owns a bar set. Nothing is broken, but there are two lessons:
+
+- The name of a loadout is the only handle a player has on it; a loadout whose
+  name is another addon's is a leftover to clean up in the talent UI (tick "Use
+  shared action bars", which asks to confirm, or delete it after capturing what
+  it holds).
+- The first version of the report could not say *which* loadout was active when
+  the client's active config was not among the saved ones: the list showed no
+  marker at all. It now always prints `active now: config N, "name" (shared|own
+  bars)`, plus `(not one of the saved loadouts above)` when the active config is
+  not in the saved list, and `capture`/`show` name the loadout they stamped.
+
