@@ -26,6 +26,16 @@ local function check(condition, label, detail)
     return false
 end
 
+-- Templates are stored per set: templates[classFile][specIndex][setKey], where
+-- the key is the talent loadout the bars were captured on, or "active" when no
+-- saved loadout was running (the usual state, and the default here).
+local function setOf(db, classFile, specIndex, setKey)
+    local sync = db and db.sync
+    local perClass = sync and sync.templates[classFile]
+    local sets = perClass and perClass[specIndex]
+    return sets and sets[setKey or "active"]
+end
+
 local function readTOC()
     local files = {}
     for line in io.lines("MyQol.toc") do
@@ -1014,7 +1024,7 @@ Wow.fire("PLAYER_LOGIN")
 ns.db.sync.bars = { 1, 2, 3 }
 
 ns.HandleCommand("sync save")
-local record = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+local record = setOf(ns.db, "HUNTER", 1)
 check(record ~= nil, "save stores a template for the class and spec")
 check(record and record.filled == 2, "the record counts filled slots", record and record.filled)
 check(ns.db.sync.owners["HUNTER"] == "Tester-TestRealm", "save claims an unowned class")
@@ -1039,9 +1049,9 @@ Wow.actionBar[41] = { type = "item", id = 5512 }
 Wow.actionBar[42] = { type = "item", id = 22829 }
 Wow.now = Wow.now + 1
 ns.HandleCommand("sync save")
-check(ns.db.sync.templates["HUNTER"][1].signature == signatureBefore,
+check(setOf(ns.db, "HUNTER", 1).signature == signatureBefore,
     "moving consumables on the later bars leaves the signature alone",
-    ns.db.sync.templates["HUNTER"][1].signature)
+    setOf(ns.db, "HUNTER", 1).signature)
 Wow.actionBar[40] = { type = "item", id = 5512 }
 Wow.actionBar[41], Wow.actionBar[42] = nil, nil
 Wow.now = Wow.now + 1
@@ -1050,7 +1060,7 @@ Wow.now = Wow.now + 1
 -- moves, the record does not.
 Wow.now = Wow.now + 60
 ns.HandleCommand("sync save")
-local same = ns.db.sync.templates["HUNTER"][1]
+local same = setOf(ns.db, "HUNTER", 1)
 check(same == record, "an unchanged capture keeps the same record")
 check(same.capturedAt == Wow.now, "an unchanged capture refreshes the timestamp", same.capturedAt)
 check(same.previous == nil, "an unchanged capture does not stack revisions")
@@ -1059,7 +1069,7 @@ check(same.previous == nil, "an unchanged capture does not stack revisions")
 -- that captures itself on logout can offer.
 Wow.actionBar = { [1] = { type = "spell", id = 8092 }, [2] = { type = "spell", id = 15407 } }
 ns.HandleCommand("sync save")
-local changed = ns.db.sync.templates["HUNTER"][1]
+local changed = setOf(ns.db, "HUNTER", 1)
 check(changed ~= record, "a changed layout stores a new record")
 check(changed.previous and changed.previous.filled == 2, "the previous revision is kept",
     changed.previous and changed.previous.filled)
@@ -1077,7 +1087,7 @@ _G.issecretvalue = function(value)
 end
 Wow.secretActionFields = true
 ns.HandleCommand("sync save")
-check(ns.db.sync.templates["HUNTER"][1] == changed, "a secret read keeps the stored template")
+check(setOf(ns.db, "HUNTER", 1) == changed, "a secret read keeps the stored template")
 check(Wow.output():find("came back secret", 1, true), "a secret read says why it refused")
 _G.issecretvalue = nil
 Wow.secretActionFields = false
@@ -1102,20 +1112,20 @@ ns.HandleCommand("sync template")
 check(ns.db.sync.owners["HUNTER"] == "Alt-TestRealm", "template takes the class over")
 check(Wow.output():find("took the HUNTER template over from Tester-TestRealm", 1, true),
     "taking over is reported", Wow.output())
-local altRecord = ns.db.sync.templates["HUNTER"][1]
+local altRecord = setOf(ns.db, "HUNTER", 1)
 check(altRecord and altRecord.capturedBy == "Alt-TestRealm", "claiming captures straight away",
     altRecord and altRecord.capturedBy)
 
 -- Logout captures, but only for the character that owns the class template.
 Wow.clearMessages()
 Wow.fire("PLAYER_LOGOUT")
-local afterLogout = ns.db.sync.templates["HUNTER"][1]
+local afterLogout = setOf(ns.db, "HUNTER", 1)
 check(afterLogout.capturedAt == Wow.now, "logout refreshes the owner's template")
 
 Wow.playerName = "Stranger"
 Wow.now = Wow.now + 30
 Wow.fire("PLAYER_LOGOUT")
-check(ns.db.sync.templates["HUNTER"][1].capturedAt ~= Wow.now,
+check(setOf(ns.db, "HUNTER", 1).capturedAt ~= Wow.now,
     "a non-owner's logout does not touch the template")
 
 -- Logout teardown answers 0 for the spec while the bars still read. The record
@@ -1123,7 +1133,7 @@ check(ns.db.sync.templates["HUNTER"][1].capturedAt ~= Wow.now,
 Wow.playerName = "Alt"
 Wow.specInfoUnavailable = true
 Wow.fire("PLAYER_LOGOUT")
-local afterTeardown = ns.db.sync.templates["HUNTER"][1]
+local afterTeardown = setOf(ns.db, "HUNTER", 1)
 check(afterTeardown.specID == 253, "a logout capture keeps the remembered spec ID",
     afterTeardown.specID)
 Wow.specInfoUnavailable = false
@@ -1137,7 +1147,7 @@ ns.HandleCommand("sync show")
 check(Wow.output():find("sig -", 1, true),
     "a record without a signature shows a dash, not nil", Wow.output())
 ns.HandleCommand("sync save")
-local repaired = ns.db.sync.templates["HUNTER"][1]
+local repaired = setOf(ns.db, "HUNTER", 1)
 check(repaired == afterTeardown, "repair does not stack a revision",
     "a new record means the layout compared unequal")
 check(type(repaired.signature) == "string" and #repaired.signature == 8,
@@ -1160,7 +1170,7 @@ check(next(ns.db.sync.specIDs["HUNTER"] or {}) == nil,
 check(repaired.specID == nil, "a zero spec ID is cleared from the stored record",
     repaired.specID)
 
-local shown = ns.db.sync.templates["HUNTER"][1]
+local shown = setOf(ns.db, "HUNTER", 1)
 Wow.clearMessages()
 ns.HandleCommand("sync show")
 check(Wow.output():find("ID -", 1, true),
@@ -1181,7 +1191,7 @@ Wow.clearMessages()
 Wow.fire("PLAYER_SPECIALIZATION_CHANGED", "player")
 check(#Wow.timers == 1, "a spec change defers the capture", #Wow.timers)
 Wow.runTimers()
-local afterSpec = ns.db.sync.templates["HUNTER"][1]
+local afterSpec = setOf(ns.db, "HUNTER", 1)
 check(afterSpec.bars[1] and afterSpec.bars[1].id == 34914,
     "the deferred capture reads the new spec's bars",
     afterSpec.bars[1] and afterSpec.bars[1].id)
@@ -1281,7 +1291,7 @@ Wow.actionBar = {
     [2] = { type = "item", id = 5512 },
     [3] = { type = "spell", id = 8940 },
 }
-local storedBefore = ns.db.sync.templates["HUNTER"][1]
+local storedBefore = setOf(ns.db, "HUNTER", 1)
 Wow.clearMessages()
 ns.HandleCommand("sync diff")
 local diffOut = Wow.output()
@@ -1289,7 +1299,7 @@ check(diffOut:find("slot  3: place spell 15407", 1, true),
     "diff names the slot and what would be placed", diffOut)
 check(diffOut:find("slot  2: clear", 1, true),
     "diff names the slot it would empty", diffOut)
-check(ns.db.sync.templates["HUNTER"][1] == storedBefore,
+check(setOf(ns.db, "HUNTER", 1) == storedBefore,
     "diff changes nothing")
 
 -- Slot numbers are the client's; the rows a player sees are Edit Mode's. The dump
@@ -1370,7 +1380,7 @@ check(barsOut:find("what the bars hold suggests: /mq sync bars 1 2 5", 1, true),
     "the suggestion leaves the consumables row out", barsOut)
 
 ns.HandleCommand("sync template")
-local scoped = ns.db.sync.templates["HUNTER"][1]
+local scoped = setOf(ns.db, "HUNTER", 1)
 check(scoped.pages and scoped.pages[1] == 1 and scoped.pages[2] == 6 and scoped.pages[3] == 5,
     "the record is stamped with the bar set it was captured over")
 check(scoped.bars[62] and scoped.bars[62].id == 8092,
@@ -1442,7 +1452,7 @@ Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
 ns.db.sync.bars = { 1, 2, 3 }
 ns.HandleCommand("sync template")
-local record = ns.db.sync.templates["HUNTER"][1]
+local record = setOf(ns.db, "HUNTER", 1)
 check(record and record.bars[13] and record.bars[13].type == "macro",
     "the template stores its macro slot")
 check(record and record.bars[11] and record.bars[11].type == "spell"
@@ -1670,7 +1680,7 @@ Wow.fire("PLAYER_LOGIN")
 ns.db.sync.bars = { 1, 2, 3 }
 
 ns.HandleCommand("sync save")
-local hunter = ns.db.sync.templates["HUNTER"][1]
+local hunter = setOf(ns.db, "HUNTER", 1)
 check(hunter.bars[12].role == "interrupt", "capture marks the interrupt slot",
     hunter.bars[12].role)
 check(hunter.bars[1].role == nil, "a non-interrupt slot carries no role", hunter.bars[1].role)
@@ -1680,7 +1690,7 @@ check(hunter.bars[1].role == nil, "a non-interrupt slot carries no role", hunter
 Wow.clearMessages()
 ns.HandleCommand("sync roles")
 local roles = Wow.output()
-check(roles:find("HUNTER spec 1 (ID 253): interrupt on slot 12, Counter Shot (147362)", 1, true),
+check(roles:find('HUNTER spec 1 (ID 253), the active set: interrupt on slot 12, Counter Shot (147362)', 1, true),
     "roles names the slot and the spell", roles)
 check(roles:find("1 on slot 12", 1, true), "roles summarises the slots in use", roles)
 
@@ -1695,9 +1705,9 @@ ns.HandleCommand("sync save")
 Wow.clearMessages()
 ns.HandleCommand("sync roles")
 local crossClass = Wow.output()
-check(crossClass:find("PRIEST spec 1 (ID 253): |cffffaa00no interrupt recorded", 1, true),
+check(crossClass:find('PRIEST spec 1 (ID 253), the active set: |cffffaa00no interrupt recorded', 1, true),
     "a template without an interrupt says so", crossClass)
-check(crossClass:find("HUNTER spec 1 (ID 253): interrupt on slot 12", 1, true),
+check(crossClass:find('HUNTER spec 1 (ID 253), the active set: interrupt on slot 12', 1, true),
     "the other class is still reported", crossClass)
 check(crossClass:find("2 template(s): 1 on slot 12", 1, true),
     "the summary counts every template and every slot in use", crossClass)
@@ -1710,9 +1720,9 @@ Wow.actionBar = { [1] = { type = "spell", id = 133 }, [12] = { type = "spell", i
 Wow.interruptSlots = { [12] = true }
 hunter.bars[12].role = nil
 ns.HandleCommand("sync save")
-check(ns.db.sync.templates["HUNTER"][1].bars[12].role == "interrupt",
-    "an unchanged capture backfills roles", ns.db.sync.templates["HUNTER"][1].bars[12].role)
-check(ns.db.sync.templates["HUNTER"][1].previous == nil,
+check(setOf(ns.db, "HUNTER", 1).bars[12].role == "interrupt",
+    "an unchanged capture backfills roles", setOf(ns.db, "HUNTER", 1).bars[12].role)
+check(setOf(ns.db, "HUNTER", 1).previous == nil,
     "backfilling a role does not stack a revision")
 
 --------------------------------------------------------------------------
@@ -1749,7 +1759,7 @@ Wow.actionBarState.page = 1
 
 Wow.clearMessages()
 ns.HandleCommand("sync save")
-local druidRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+local druidRecord = setOf(ns.db, "HUNTER", 1)
 check(druidRecord ~= nil, "the normal page captures", Wow.output())
 
 -- The write side refuses for the same reason: placing while a form is up would
@@ -1798,7 +1808,7 @@ check(Wow.output():find("TalentLoadoutManager_Continued is loaded", 1, true),
 Wow.loadedAddons["TalentLoadoutManager_Continued"] = nil
 Wow.clearMessages()
 ns.HandleCommand("sync save")
-local loadoutRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+local loadoutRecord = setOf(ns.db, "HUNTER", 1)
 check(loadoutRecord ~= nil, "a disabled loadout manager does not block capture", Wow.output())
 
 Wow.loadedAddons["TalentLoadoutManager_Continued"] = true
@@ -1899,7 +1909,7 @@ Wow.talents.configInfo[99] = nil
 ns.HandleCommand("sync save")
 check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
     "save names the loadout it captured", Wow.output())
-local loadoutRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+local loadoutRecord = setOf(ns.db, "HUNTER", 1, "dungeon")
 check(loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name == "Dungeon",
     "the record stamps the active loadout", loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name)
 check(loadoutRecord and loadoutRecord.loadout.sharedBars == true,
@@ -1914,7 +1924,7 @@ check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
 -- follows.
 Wow.talents.configInfo[7].name = "Dungeon (new)"
 ns.HandleCommand("sync save")
-local renamed = ns.db.sync.templates["HUNTER"][1]
+local renamed = setOf(ns.db, "HUNTER", 1, "dungeon (new)")
 check(renamed == loadoutRecord, "renaming a loadout does not stack a revision")
 check(renamed.loadout.name == "Dungeon (new)", "the label follows the loadout name",
     renamed.loadout.name)
@@ -1984,6 +1994,136 @@ Wow.talents = {
 Wow.playerName = "Tester"
 Wow.actionBar = {}
 Wow.clearMessages()
+
+--------------------------------------------------------------------------
+-- Alt sync: named sets
+--
+-- One record per spec was not enough: the same spec runs a dungeon layout and
+-- a raid layout, and switching talent loadout is what switches the bars. A
+-- capture is filed under the loadout that was live, so the template character
+-- ends up holding one set per loadout and an alt can pick which to apply.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+Wow.talents = {
+    activeConfigID = 7,
+    configIDs = { 7, 9 },
+    configInfo = {
+        [7] = { name = "Dungeon", usesSharedActionBars = true },
+        [9] = { name = "Raid", usesSharedActionBars = true },
+    },
+    importString = string.rep("B", 105),
+    serializationVersion = 2,
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
+
+ns.HandleCommand("sync save")
+check(setOf(ns.db, "HUNTER", 1, "dungeon") ~= nil,
+    "a capture is filed under the loadout that was live", setOf(ns.db, "HUNTER", 1, "dungeon"))
+
+-- Switching loadout on the template character is what fills the next set.
+Wow.talents.activeConfigID = 9
+Wow.actionBar = { [2] = { type = "spell", id = 147362 } }
+Wow.fire("PLAYER_TALENT_UPDATE")
+check(#Wow.timers == 1, "a loadout load defers a capture", #Wow.timers)
+Wow.runTimers()
+check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
+    "the deferred capture files the second loadout as its own set",
+    setOf(ns.db, "HUNTER", 1, "raid"))
+check(setOf(ns.db, "HUNTER", 1, "dungeon").bars[1].id == 133,
+    "the first set is left alone by the second capture")
+
+Wow.clearMessages()
+ns.HandleCommand("sync show")
+local setsShown = Wow.output()
+check(setsShown:find('spec 1 (ID 253), set "Dungeon"', 1, true)
+    and setsShown:find('spec 1 (ID 253), set "Raid"', 1, true),
+    "show lists every set of the spec by name", setsShown)
+
+-- An alt whose live config is none of the stored sets cannot be guessed for:
+-- applying the wrong set would overwrite the layout they are using.
+Wow.playerName = "Alt"
+Wow.actionBar = { [3] = { type = "spell", id = 19434 } }
+Wow.talents.activeConfigID = 99
+Wow.talents.configInfo[99] = { name = "Shadow", usesSharedActionBars = true }
+Wow.clearMessages()
+ns.HandleCommand("sync diff")
+local ambiguous = Wow.output()
+check(ambiguous:find("2 sets for HUNTER spec 1", 1, true),
+    "a bare diff refuses to guess between two sets", ambiguous)
+check(ambiguous:find("Dungeon", 1, true) and ambiguous:find("Raid", 1, true),
+    "the refusal names the sets to choose from", ambiguous)
+
+-- Naming the set is how the alt picks one.
+Wow.clearMessages()
+ns.HandleCommand("sync diff raid")
+check(Wow.output():find('against set "Raid"', 1, true),
+    "a named set is the one diffed", Wow.output())
+
+-- A set can also be named by the label the player sees, and an unknown name is
+-- a refusal that lists what exists rather than a silent no-op.
+Wow.clearMessages()
+ns.HandleCommand("sync diff nope")
+local unknownSet = Wow.output()
+check(unknownSet:find('no set "nope" for HUNTER spec 1', 1, true)
+    and unknownSet:find("Dungeon", 1, true),
+    "an unknown set name is refused by name", unknownSet)
+
+-- Bare apply on an alt that has loaded the same loadout: the live name picks
+-- the set, which is the flow the owner asked for.
+Wow.talents.activeConfigID = 9
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+local appliedLive = Wow.output()
+check(appliedLive:find('set "Raid"', 1, true),
+    "a bare apply follows the loadout this character is running", appliedLive)
+check(appliedLive:find("spell 147362", 1, true),
+    "the set that was applied is the one the loadout names", appliedLive)
+
+-- Applying is remembered per character, so undo puts back this alt's bars.
+ns.HandleCommand("sync undo")
+check(Wow.actionBar[3] and Wow.actionBar[3].id == 19434,
+    "undo puts back what the apply replaced", Wow.actionBar[3] and Wow.actionBar[3].id)
+
+-- Older saved data holds one record per spec, directly under the spec index.
+-- It is filed under the set its own stamp names, so an upgrade keeps it.
+Wow.talents = {
+    canEdit = true, canChange = true, canAdd = true, changeError = nil,
+    activeConfigID = nil, configIDs = {}, configInfo = {},
+    importString = "", serializationVersion = 2,
+}
+Wow.playerName = "Tester"
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+Wow.clearMessages()
+ns.HandleCommand("sync save")
+local beforeMigrate = setOf(MyQolDB, "HUNTER", 1, "active")
+check(beforeMigrate ~= nil, "the fixture captured the active set", beforeMigrate)
+
+-- Rewrite the same record into the pre-sets shape, stamped with a loadout, and
+-- check that a fresh load files it under that loadout's name.
+local flat = beforeMigrate
+flat.setKey, flat.setName = nil, nil
+flat.loadout = { configID = 7, name = "Dungeon", savedLoadout = true, sharedBars = true }
+MyQolDB.sync.templates["HUNTER"][1] = flat
+ns = loadAddon()
+Wow.fire("ADDON_LOADED", "MyQol")
+-- Features are enabled at login, so the migration runs here.
+Wow.fire("PLAYER_LOGIN")
+check(setOf(ns.db, "HUNTER", 1, "dungeon") == flat,
+    "a record from before sets existed is filed under its own loadout",
+    setOf(ns.db, "HUNTER", 1, "dungeon"))
+check(setOf(ns.db, "HUNTER", 1, "active") == nil,
+    "the migrated record is not left behind under the old key")
+check(flat.setKey == "dungeon" and flat.setName == "Dungeon",
+    "the migration stamps the key and the label")
+
+Wow.playerName = "Tester"
+Wow.actionBar = {}
 
 --------------------------------------------------------------------------
 -- Report

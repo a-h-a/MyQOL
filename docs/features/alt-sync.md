@@ -18,15 +18,17 @@ workflow:
 ```
 MyQolDB.sync = {
     owners    = { [classFile] = charKey },                        -- who owns the template
-    templates = { [classFile] = { [specIndex] = record } },
+    templates = { [classFile] = { [specIndex] = { [setKey] = record } } },
     specIDs   = { [classFile] = { [specIndex] = specID } },       -- survives logout teardown
     follow    = { [charKey] = true },                             -- opt-in login apply
     undo      = { [charKey] = { bars, macros, at } },             -- what the last apply replaced
 }
 
 record = {
-    capturedAt = <time>, capturedBy = "<Name>-<Realm>", source = "logout"|"spec-change"|"manual",
+    capturedAt = <time>, capturedBy = "<Name>-<Realm>", source = "logout"|"spec-change"|"loadout-change"|"manual",
     specIndex  = 1, specID = 253, pages = { 1, 6, 5 },
+    setKey     = "dungeon", setName = "Dungeon",                -- the set this record belongs to
+    loadout    = { configID, name, savedLoadout, sharedBars },  -- what the client said was live
     signature  = "6bb2fa99", filled = 22,
     bars       = { [slot] = { type, id, subType, role } },
     macros     = { { index, name, icon, body }, ... },          -- only macros these bars use
@@ -35,10 +37,25 @@ record = {
 }
 ```
 
-One file per class, one template per spec, because both halves are spec-scoped:
-action bars are per specialization in 12.x, and a talent loadout names its own
-spec. "Per class" is the user-facing promise; per class **and** spec is the
-storage layout.
+One file per class, one **set** per spec and talent loadout, because both halves
+are spec-scoped: action bars are per specialization in 12.x, and a talent loadout
+names its own spec. A spec that runs two loadouts — dungeon and raid — has two
+bar layouts, and switching loadout is exactly what switches the bars, so the unit
+worth storing is the loadout rather than the spec.
+
+**A set is keyed by the name of the config that was live**, because a name is the
+only thing an alt can match: config IDs are per character, and the alt's own
+loadouts have their own. The ordinary working copy has a name too (the spec name,
+live: `25754 "Shadow"`), so the same key is produced on both characters when both
+are simply playing their spec; `active` is only used when the client refuses to
+name the running config at all. Renaming a saved loadout keeps its set: the
+config ID is the identity, so a record that already describes that config is
+moved to the new name instead of a second set appearing.
+
+`/mq sync show` lists every set of every spec by name; `apply` and `diff` take an
+optional set name (`/mq sync apply raid`). Without a name they resolve, in order:
+the set named after the loadout this character is running, then the only stored
+set. Two sets and no match is a refusal that lists them — never a guess.
 
 **Only the combat bars are synced**, and which bars those are is explicit. They
 are *not* slots 1–36: each bar frame in the client carries its own action page and
@@ -87,11 +104,15 @@ deleted after one surprise, so the default is off and the opt-in is stored per
 character. The template owner never follows its own template.
 
 **Capture is automatic.** The template character's data is captured on
-`PLAYER_LOGOUT` and on `PLAYER_SPECIALIZATION_CHANGED`. Logout alone is not
-enough: bars are per spec, and only the active spec is readable, so a character
-that never logs out in its off-spec would keep a stale template for it. A spec
-whose `capturedAt` is older than the class's newest capture is reported as
-stale by `/mq sync diff`.
+`PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
+/ `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes talents and bars
+together, so that is the moment a new set appears and the moment an existing one
+can be relabelled. Logout alone is not enough: bars are per spec, and only the
+active spec is readable, so a character that never logs out in its off-spec would
+keep a stale template for it. Similarly only the active *loadout* is readable, so
+a set is filled while it runs — on the template character, activate the loadout,
+and the capture files it under that loadout's name. A set whose `capturedAt` is
+older than the newest set of its spec is reported as stale by `/mq sync show`.
 
 The accepted trade-off: an experimental layout becomes the template. `undo` on
 the template side is one revision deep (`MyQolDB.sync.previous`), and `diff`
@@ -234,15 +255,35 @@ these two options gets picked:
 | `/mq sync probe` | read-only report, described below |
 | `/mq sync template` | make this character the template for its class, and capture immediately |
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
-| `/mq sync show` | templates stored for this class: slots, signature, age, stale marker |
-| `/mq sync diff` | what apply would change on this character, slot by slot, without doing it |
-| `/mq sync apply` | put this class's template on this character (bars 1–3, macros) |
+| `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, stale marker |
+| `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
+| `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 | `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, and whether each keeps its own action bars |
+
+### The flow, with two sets
+
+Switching talent loadout is what switches the bars, so the template character is
+where the sets are made and the alt is where one is chosen:
+
+1. **Template character: activate each loadout once.** The loadout load fires
+   `PLAYER_TALENT_UPDATE`; a moment later the capture files the bars under that
+   loadout's name. Nothing else is needed — a set that is never loaded cannot be
+   read, so it cannot be stored.
+2. **`/mq sync show`** lists them: `spec 3 (ID 258), set "Dungeon": 30 slots sig
+   ...`, `spec 3 (ID 258), set "Raid": 28 slots sig ...`.
+3. **Alt: load the loadout whose bars you want** (the same loadout the template's
+   set was named after), then `/mq sync apply` — the live loadout name picks the
+   set.
+4. **Or name it:** `/mq sync apply raid`. With two sets stored and a live config
+   that matches neither, a bare `/mq sync diff` or `/mq sync apply` refuses and
+   lists the sets, so the wrong layout is never written over the right one.
+5. `/mq sync undo` puts back what the apply replaced, per character, one deep.
+
 
 ## Positions are the product
 
@@ -461,6 +502,10 @@ Never run in game, so treat as unproven:
   addon, bar-set mismatch, pages mismatch. Each is offline-tested only.
 - A class with no template (no apply) and a second class at all.
 - Whether a loadout that keeps its own bars really swaps a different set in.
+- **Sets themselves**: per-set storage, the capture on a loadout load
+  (`PLAYER_TALENT_UPDATE`), a renamed loadout keeping its set, and the bare
+  `apply` that resolves through the live loadout name. All offline-tested only.
+  Everything verified above ran with a single set per spec.
 
 ### Still to check in-game
 

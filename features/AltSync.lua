@@ -339,11 +339,56 @@ local function DescribeBarSet(id)
 end
 
 --------------------------------------------------------------------------
+-- Sets
+--
+-- Switching a talent loadout is what changes both the talents and the action
+-- bars on the template character, so the unit worth storing is not "the spec"
+-- but "the spec's set", named after the config that was live when it was
+-- captured. The bars of any other config cannot be read at all, which is why a
+-- set is filled while it runs and not assembled afterwards.
+--
+-- The key is the config's name, saved loadout or not: an alt recognises a name,
+-- while config IDs are per character. `active` is the fallback for a client that
+-- will not name the running config at all, which is also how a record written
+-- before sets existed is filed when it has no name to go on.
+local ACTIVE_SET = "active"
+
+local function SetKeyOf(loadout)
+    if type(loadout) == "table" and not Util.IsSecret(loadout.name)
+        and type(loadout.name) == "string" and loadout.name ~= "" then
+        return loadout.name:lower()
+    end
+    return ACTIVE_SET
+end
+
+-- How a set is shown: the loadout name the player gave it, else "active set".
+local function DescribeSet(record, key)
+    local name = type(record) == "table" and record.setName or nil
+    if type(name) ~= "string" or name == "" then
+        name = (key == ACTIVE_SET) and "active set" or tostring(key)
+    end
+    return name
+end
+
+-- How a set is named in a line. The active set is not a loadout, so quoting it
+-- as one would read as a loadout no player can find in the talent UI.
+local function SetLabel(record, key)
+    local name = type(record) == "table" and record.setName or nil
+    if type(name) == "string" and name ~= "" then
+        return ("set \"%s\""):format(name)
+    end
+    if key == ACTIVE_SET then
+        return "the active set"
+    end
+    return ("set \"%s\""):format(tostring(key))
+end
+
+--------------------------------------------------------------------------
 -- Saved data
 --
 -- db.sync = {
 --   owners    = { [classFile] = charKey },            -- who owns the template
---   templates = { [classFile] = { [specIndex] = record } },
+--   templates = { [classFile] = { [specIndex] = { [setKey] = record } } },
 --   specIDs   = { [classFile] = { [specIndex] = specID } },
 --   follow    = { [charKey] = true },                 -- applies on login
 --   undo      = { [charKey] = { bars, macros, at } }, -- what the last apply replaced
@@ -405,6 +450,51 @@ local function CachedSpecID(classFile, specIndex)
     return specID
 end
 
+-- Every stored record, whatever shape the saved data is in. Callers that walk
+-- templates must go through this rather than indexing the tables, because the
+-- shape changed once already (one record per spec became a table of sets).
+local function EachRecord(db, fn)
+    for _, perClass in pairs(db.templates or {}) do
+        for _, sets in pairs(perClass) do
+            for key, record in pairs(sets or {}) do
+                if type(record) == "table" and type(record.bars) == "table" then
+                    fn(record, key)
+                end
+            end
+        end
+    end
+end
+
+-- Saved data from before sets existed holds one record per spec, directly under
+-- the spec index. It is filed under the set its own stamp names — the loadout
+-- that was live when it was captured, or "active" — so an upgrade keeps the
+-- template instead of losing it to a shape change.
+local function RepairSets()
+    local db = Db()
+    if not db then
+        return
+    end
+
+    for _, perClass in pairs(db.templates) do
+        for specIndex, value in pairs(perClass) do
+            if type(value) == "table" and type(value.bars) == "table" then
+                local key = SetKeyOf(value.loadout)
+                value.setKey = key
+                if type(value.loadout) == "table" and type(value.loadout.name) == "string" then
+                    value.setName = value.setName or value.loadout.name
+                end
+                perClass[specIndex] = { [key] = value }
+            elseif type(value) == "table" then
+                for key, record in pairs(value) do
+                    if type(record) == "table" and type(record.bars) == "table" then
+                        record.setKey = record.setKey or key
+                    end
+                end
+            end
+        end
+    end
+end
+
 -- Saved data written before the non-positive guard can hold a 0 in the cache or
 -- in a record. Both mean "the client could not answer", so they are dropped once
 -- at load: a stale 0 is otherwise served, copied into every new capture, and
@@ -423,13 +513,78 @@ local function RepairSpecIDs()
         end
     end
 
-    for _, perClass in pairs(db.templates) do
-        for _, record in pairs(perClass) do
-            if type(record.specID) ~= "number" or record.specID <= 0 then
-                record.specID = nil
-            end
+    EachRecord(db, function(record)
+        if type(record.specID) ~= "number" or record.specID <= 0 then
+            record.specID = nil
+        end
+    end)
+end
+
+-- The sets stored for one class and spec, with their keys sorted: a table of
+-- sets is not ordered, and a list the player reads must be.
+local function StoredSets(db, classFile, specIndex)
+    local perClass = db and db.templates[classFile]
+    local sets = perClass and perClass[specIndex]
+    if type(sets) ~= "table" then
+        return nil
+    end
+
+    local keys = {}
+    for key, record in pairs(sets) do
+        if type(record) == "table" and type(record.bars) == "table" then
+            keys[#keys + 1] = key
         end
     end
+    if #keys == 0 then
+        return nil
+    end
+    table.sort(keys)
+    return sets, keys
+end
+
+local function SetList(sets, keys)
+    local parts = {}
+    for _, key in ipairs(keys) do
+        parts[#parts + 1] = DescribeSet(sets[key], key)
+    end
+    return table.concat(parts, ", ")
+end
+
+-- Which set a command means. An explicit name wins; otherwise the set named
+-- after the loadout this character is running, because that is the one on
+-- screen; a lone set needs no name. Two sets and no name is a refusal that lists
+-- them, never a guess: writing one layout over another is the failure this
+-- feature exists to avoid.
+local function ResolveSet(db, classFile, specIndex, wanted)
+    local sets, keys = StoredSets(db, classFile, specIndex)
+    if not sets then
+        return nil, ("no template for %s spec %s; /mq sync show lists what exists"):format(
+            classFile, Describe(specIndex))
+    end
+
+    if type(wanted) == "string" and wanted ~= "" then
+        local key = wanted:lower()
+        if sets[key] then
+            return sets[key], nil, key
+        end
+        for _, candidate in ipairs(keys) do
+            if DescribeSet(sets[candidate], candidate):lower() == key then
+                return sets[candidate], nil, candidate
+            end
+        end
+        return nil, ("no set \"%s\" for %s spec %s; stored: %s"):format(
+            wanted, classFile, Describe(specIndex), SetList(sets, keys))
+    end
+
+    local liveKey = SetKeyOf(ActiveLoadout())
+    if sets[liveKey] then
+        return sets[liveKey], nil, liveKey
+    end
+    if #keys == 1 then
+        return sets[keys[1]], nil, keys[1]
+    end
+    return nil, ("%d sets for %s spec %s; name one in the command (%s)"):format(
+        #keys, classFile, Describe(specIndex), SetList(sets, keys))
 end
 
 --------------------------------------------------------------------------
@@ -915,16 +1070,21 @@ function Sync:Capture(source)
     -- addon is no longer syncing says nothing about the slots it now covers, and
     -- applying it would clear them. Comparing the stamp is what turns that into a
     -- refusal instead of a wiped bar.
+    local loadout = ActiveLoadout()
+    local setKey = SetKeyOf(loadout)
     local record = {
         capturedAt = time(),
         capturedBy = charKey,
         source = source or "manual",
         specIndex = specIndex,
         specID = specID,
-        -- Which loadout these bars belong to. It is metadata for the report and
-        -- for the shared/own mismatch check, not part of the layout comparison:
-        -- renaming a loadout must not stack a revision.
-        loadout = ActiveLoadout(),
+        -- The set this record belongs to, and the loadout it was captured on.
+        -- Neither is part of the layout comparison: renaming a loadout must not
+        -- stack a revision, it must relabel the set.
+        setKey = setKey,
+        setName = (type(loadout) == "table" and type(loadout.name) == "string")
+            and loadout.name or nil,
+        loadout = loadout,
         pages = CopyPages(SyncedPages()),
         signature = Signature(bars),
         bars = bars,
@@ -938,8 +1098,37 @@ function Sync:Capture(source)
         perClass = {}
         db.templates[classFile] = perClass
     end
+    local sets = perClass[specIndex]
+    if not sets then
+        sets = {}
+        perClass[specIndex] = sets
+    end
 
-    local existing = perClass[specIndex]
+    -- A rename is not a new layout. The set key is the loadout's name, because
+    -- that is what an alt can recognise and match against its own loadout, so a
+    -- renamed loadout would otherwise look like a second set. The config ID is
+    -- the identity, so a record that already describes this config moves over.
+    if not sets[record.setKey] and type(loadout) == "table" and loadout.savedLoadout
+        and type(loadout.configID) == "number" then
+        -- Found first, moved after: adding or removing keys while walking a
+        -- table with pairs() is undefined, and this table is the saved data.
+        local oldKey
+        for key, other in pairs(sets) do
+            if type(other) == "table" and type(other.loadout) == "table"
+                and other.loadout.configID == loadout.configID then
+                oldKey = key
+                break
+            end
+        end
+        if oldKey then
+            local other = sets[oldKey]
+            sets[oldKey] = nil
+            other.setKey = record.setKey
+            sets[record.setKey] = other
+        end
+    end
+
+    local existing = sets[record.setKey]
     if not record.specID and existing and type(existing.specID) == "number"
         and existing.specID > 0 then
         -- The live read is unavailable and the cache does not know this spec
@@ -968,6 +1157,9 @@ function Sync:Capture(source)
         end
         if record.loadout then
             existing.loadout = record.loadout
+            -- Renaming a loadout relabels the set rather than creating one, so
+            -- the display name follows the client's answer.
+            existing.setName = record.setName
         end
         if record.talents then
             existing.talents = record.talents
@@ -989,7 +1181,7 @@ function Sync:Capture(source)
         record.previous.previous = nil
     end
 
-    perClass[specIndex] = record
+    sets[record.setKey] = record
     return record, "stored"
 end
 
@@ -1018,17 +1210,29 @@ local function RememberCurrentSpec()
     end
 end
 
--- A spec change is reported before the bars are swapped, so the capture waits
--- for the client to settle; Capture() still re-checks the spec it is writing.
-local function ScheduleSpecCapture()
+-- A spec change or a loadout load is reported before the bars are swapped, so
+-- the capture waits for the client to settle; Capture() still re-checks the spec
+-- it is writing.
+local function WaitThenCapture(source)
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
         return
     end
 
     C_Timer.After(SPEC_CAPTURE_DELAY, function()
         RememberCurrentSpec()
-        CaptureIfOwner("spec-change")
+        CaptureIfOwner(source)
     end)
+end
+
+local function ScheduleSpecCapture()
+    WaitThenCapture("spec-change")
+end
+
+-- Loading a loadout on the template character is what fills a set: the capture
+-- is filed under the loadout's name, which is how a second layout becomes
+-- something an alt can pick instead of overwriting the only one stored.
+local function ScheduleLoadoutCapture()
+    WaitThenCapture("loadout-change")
 end
 
 --------------------------------------------------------------------------
@@ -1794,7 +1998,7 @@ function Sync:Slots()
         Signature(bars)))
 end
 
-function Sync:Diff()
+function Sync:Diff(wanted)
     local db = Db()
     local classFile = ClassFile()
     local specIndex = CurrentSpec()
@@ -1803,11 +2007,9 @@ function Sync:Diff()
         return
     end
 
-    local perClass = db.templates[classFile]
-    local template = perClass and perClass[specIndex]
+    local template, reason, setKey = ResolveSet(db, classFile, specIndex, wanted)
     if not template then
-        ns:Print(("no template for %s spec %s; /mq sync show lists what exists"):format(
-            classFile, Describe(specIndex)))
+        ns:Print(reason)
         return
     end
 
@@ -1831,9 +2033,10 @@ function Sync:Diff()
     local ops = Sync:PlanBars(template.bars, bars)
     local place, clear = Sync:CountOps(ops)
 
-    ns:Print(("diff %s spec %s (ID %s) against template sig %s, captured %s"):format(
+    ns:Print(("diff %s spec %s (ID %s) against %s (sig %s, captured %s)"):format(
         classFile, Describe(specIndex), DescribeSpecID(template.specID),
-        Describe(template.signature or "-"), DescribeAge(template.capturedAt)))
+        SetLabel(template, setKey), Describe(template.signature or "-"),
+        DescribeAge(template.capturedAt)))
 
     if #ops == 0 then
         ns:Print("  the synced bars already match the template")
@@ -1890,23 +2093,27 @@ function Sync:Roles()
         table.sort(specs)
 
         for _, specIndex in ipairs(specs) do
-            local record = perClass[specIndex]
-            local interruptSlot, interruptAction
-            for slot, action in pairs(record.bars or {}) do
-                if action.role == "interrupt" then
-                    interruptSlot, interruptAction = slot, action
+            local sets, keys = StoredSets(db, classFile, specIndex)
+            for _, key in ipairs(keys or {}) do
+                local record = sets[key]
+                local interruptSlot, interruptAction
+                for slot, action in pairs(record.bars or {}) do
+                    if action.role == "interrupt" then
+                        interruptSlot, interruptAction = slot, action
+                    end
                 end
-            end
 
-            rows = rows + 1
-            if interruptSlot then
-                seenSlots[interruptSlot] = (seenSlots[interruptSlot] or 0) + 1
-                ns:Print(("  %s spec %s (ID %s): interrupt on slot %d, %s"):format(
-                    classFile, Describe(specIndex), DescribeSpecID(record.specID), interruptSlot,
-                    SpellLabel(interruptAction.id)))
-            else
-                ns:Print(("  %s spec %s (ID %s): |cffffaa00no interrupt recorded|r"):format(
-                    classFile, Describe(specIndex), DescribeSpecID(record.specID)))
+                rows = rows + 1
+                if interruptSlot then
+                    seenSlots[interruptSlot] = (seenSlots[interruptSlot] or 0) + 1
+                    ns:Print(("  %s spec %s (ID %s), %s: interrupt on slot %d, %s"):format(
+                        classFile, Describe(specIndex), DescribeSpecID(record.specID),
+                        SetLabel(record, key), interruptSlot, SpellLabel(interruptAction.id)))
+                else
+                    ns:Print(("  %s spec %s (ID %s), %s: |cffffaa00no interrupt recorded|r"):format(
+                        classFile, Describe(specIndex), DescribeSpecID(record.specID),
+                        SetLabel(record, key)))
+                end
             end
         end
     end
@@ -1952,30 +2159,45 @@ function Sync:Show()
         return
     end
 
-    local newest = 0
-    for _, record in pairs(perClass) do
-        newest = math.max(newest, record.capturedAt or 0)
-    end
-
     local specs = {}
     for specIndex in pairs(perClass) do
-        specs[#specs + 1] = specIndex
+        if StoredSets(db, classFile, specIndex) then
+            specs[#specs + 1] = specIndex
+        end
     end
     table.sort(specs)
 
-    for _, specIndex in ipairs(specs) do
-        local record = perClass[specIndex]
+    -- Staleness is per set list, not per class: the other spec's captures say
+    -- nothing about whether this spec's set is behind.
+    local function Newest(sets)
+        local newest = 0
+        for _, record in pairs(sets) do
+            newest = math.max(newest, record.capturedAt or 0)
+        end
+        return newest
+    end
+
+    local function PrintSet(specIndex, sets, key, newest)
+        local record = sets[key]
         local stale = (record.capturedAt or 0) < newest
         -- A record written before the signature existed shows "-" rather than
         -- a nil that reads like a bug; the next capture fills it in.
         local signature = record.signature or "-"
-        ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s%s"):format(
-            Describe(specIndex), DescribeSpecID(record.specID), record.filled or 0,
-            signature, #(record.macros or {}),
+        ns:Print(("  spec %s (ID %s), %s: %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s%s"):format(
+            Describe(specIndex), DescribeSpecID(record.specID), SetLabel(record, key),
+            record.filled or 0, signature, #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
             DescribeLoadout(record.loadout),
             DescribeAge(record.capturedAt),
             stale and " |cffffaa00(stale)|r" or ""))
+    end
+
+    for _, specIndex in ipairs(specs) do
+        local sets, keys = StoredSets(db, classFile, specIndex)
+        local newest = Newest(sets)
+        for _, key in ipairs(keys) do
+            PrintSet(specIndex, sets, key, newest)
+        end
     end
 end
 
@@ -2005,11 +2227,12 @@ local function Save()
     end
 
     -- The loadout belongs in the report: bars captured on a loadout that keeps
-    -- its own set describe that set, not the spec's.
-    ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s, loadout %s"):format(
+    -- its own set describe that set, not the spec's. The set label is what an
+    -- alt has to name, so it is printed here rather than left to be guessed.
+    ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s, loadout %s, filed under %s"):format(
         Describe(record.specIndex), message, record.filled or 0, #(record.macros or {}),
         record.talents and ("%d chars"):format(#record.talents.importString) or "none",
-        DescribeLoadout(record.loadout)))
+        DescribeLoadout(record.loadout), SetLabel(record, record.setKey)))
 end
 
 local function Claim()
@@ -2088,7 +2311,7 @@ local function ApplyRecord(record, heading, options)
     return report
 end
 
-local function ApplyTemplate()
+local function ApplyTemplate(wanted)
     local db = Db()
     local classFile = ClassFile()
     local specIndex = CurrentSpec()
@@ -2097,17 +2320,15 @@ local function ApplyTemplate()
         return
     end
 
-    local perClass = db.templates[classFile]
-    local record = perClass and perClass[specIndex]
+    local record, reason, setKey = ResolveSet(db, classFile, specIndex, wanted)
     if not record then
-        ns:Print(("no %s template for spec %s; capture it on the template character"):format(
-            classFile, Describe(specIndex)))
+        ns:Print(reason)
         return
     end
 
-    ApplyRecord(record, ("alt sync: %s template, spec %s (sig %s, captured %s)"):format(
-        classFile, Describe(specIndex), Describe(record.signature or "-"),
-        DescribeAge(record.capturedAt)))
+    ApplyRecord(record, ("alt sync: %s template, spec %s, %s (sig %s, captured %s)"):format(
+        classFile, Describe(specIndex), SetLabel(record, setKey),
+        Describe(record.signature or "-"), DescribeAge(record.capturedAt)))
 end
 
 local function Undo()
@@ -2288,17 +2509,17 @@ local function FollowOnLogin()
         end
 
         local specIndex = CurrentSpec()
-        local perClass = current.templates[classFile]
-        local record = perClass and specIndex and perClass[specIndex]
+        local record, _, setKey = ResolveSet(current, classFile, specIndex)
         if not record then
-            ns:Print(("alt sync: no %s template for spec %s yet"):format(
-                classFile, Describe(specIndex)))
+            -- Nothing stored, or more than one set and the live loadout names
+            -- none of them: following must pick silently or not at all, so it
+            -- stays quiet and /mq sync apply is the deliberate path.
             return
         end
 
         local report = ApplyRecord(record,
-            ("alt sync: following the %s template, spec %s"):format(
-                classFile, Describe(specIndex)), { quiet = true })
+            ("alt sync: following the %s template, spec %s, %s"):format(
+                classFile, Describe(specIndex), SetLabel(record, setKey)), { quiet = true })
         if report and report.ops == 0 then
             return
         end
@@ -2411,9 +2632,9 @@ local HELP = {
     "probe                - report whether bars, macros and talents are readable",
     "template             - make this character the template for its class",
     "save                 - capture the active spec now",
-    "show                 - what is stored for this class, and how old",
-    "diff                 - what apply would change on this character",
-    "apply                - put this class's template on this character",
+    "show                 - what is stored for this class, by set, and how old",
+    "diff [set]           - what apply would change on this character",
+    "apply [set]          - put this class's template on this character",
     "undo                 - put back the bars the last apply replaced",
     "follow               - toggle applying the template on login",
     "roles                - where each template puts its interrupt",
@@ -2444,10 +2665,16 @@ ns:NewFeature({
             CaptureIfOwner("logout")
         end)
         ns:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED", self, ScheduleSpecCapture)
+        -- A loadout load changes talents and bars together; TRAIT_CONFIG_UPDATED
+        -- also fires when the loadout is renamed or re-saved, which is when a
+        -- set's name changes.
+        ns:RegisterEvent("PLAYER_TALENT_UPDATE", self, ScheduleLoadoutCapture)
+        ns:RegisterEvent("TRAIT_CONFIG_UPDATED", self, ScheduleLoadoutCapture)
         -- Remember the spec ID while the client can still answer for it; the
         -- logout capture needs it and cannot ask for it then.
         ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, RememberCurrentSpec)
         ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, FollowOnLogin)
+        RepairSets()
         RepairSpecIDs()
         RememberCurrentSpec()
 
@@ -2467,9 +2694,9 @@ ns:NewFeature({
             elseif verb == "show" then
                 Sync:Show()
             elseif verb == "diff" then
-                Sync:Diff()
+                Sync:Diff(restOfLine)
             elseif verb == "apply" then
-                ApplyTemplate()
+                ApplyTemplate(restOfLine)
             elseif verb == "undo" then
                 Undo()
             elseif verb == "follow" then
