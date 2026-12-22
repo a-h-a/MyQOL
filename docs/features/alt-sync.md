@@ -176,6 +176,7 @@ these two options gets picked:
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
+| `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
 
 ## Positions are the product
 
@@ -242,6 +243,18 @@ Skip reasons are deliberate and separate from failures:
 The first two repeat on every run by design: a hole the template has and the alt
 cannot fill stays a hole, and it is cheaper to re-report four lines than to carry
 a per-character "ignore this slot" list that drifts from reality.
+
+### "My bar 3 did not change"
+
+Slot numbers are the client's (page `N` owns slots `N*12-11 .. N*12`); the rows a
+player sees are Edit Mode's. A UI with three stacked bars is not necessarily slots
+1–36 — the second and third rows can be any of the client's bars, and only slots
+1–36 are synced by design. `/mq sync slots` prints every slot with its bar, so the
+question is answered by a read instead of by comparing icons.
+
+A skipped slot is **cleared**, never left holding the alt's old ability: apply
+empties the slot before it lifts anything, so a slot it cannot fill ends up empty,
+and the report says so.
 
 `undo` runs the same code on the snapshot, with one difference: it does not
 record itself. An undo that stored its own state would be repeatable, and the

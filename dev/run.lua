@@ -1277,6 +1277,27 @@ check(diffOut:find("slot  2: clear", 1, true),
 check(ns.db.sync.templates["HUNTER"][1] == storedBefore,
     "diff changes nothing")
 
+-- Slot numbers are the client's; the rows a player sees are Edit Mode's. The dump
+-- exists so a visual row can be matched to slots by a read, not by icon-watching.
+local ns = freshLoad()
+Wow.actionBar = {
+    [1] = { type = "spell", id = 8092 },
+    [13] = { type = "macro", id = 121536, subType = "spell" },
+    [37] = { type = "item", id = 5512 },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+Wow.clearMessages()
+ns.HandleCommand("sync slots")
+local slotsOut = Wow.output()
+check(slotsOut:find("bar 1, slots 1-12 (synced): 1=spell8092", 1, true),
+    "slots names the bar, its range and its first slot", slotsOut)
+check(slotsOut:find("13=spell121536", 1, true),
+    "a macro-shaped spell is dumped as the spell it is", slotsOut)
+check(slotsOut:find("bar 4, slots 37-48 (per character): 37=item5512", 1, true),
+    "bars past the third are labelled per character", slotsOut)
+check(slotsOut:find("bar 6, slots 61-72", 1, true), "all six bars are dumped", slotsOut)
+
 --------------------------------------------------------------------------
 -- Alt sync: apply
 --

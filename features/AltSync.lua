@@ -1301,6 +1301,34 @@ end
 --------------------------------------------------------------------------
 
 -- What apply would do, without doing it. Read-only.
+-- Every slot the client has, bar by bar, with the bar it belongs to. Exists
+-- because "my bar 3 is empty" cannot be answered from a screenshot: the addon's
+-- slot numbers are the client's, and a player's visual rows are Edit Mode's, so
+-- the two have to be matched by a read someone can compare against what they see.
+function Sync:Slots()
+    local synced = SyncedSlots()
+    local pages, perPage = BarDimensions()
+
+    for bar = 1, pages do
+        local first = (bar - 1) * perPage + 1
+        local last = bar * perPage
+        local parts = {}
+
+        for slot = first, last do
+            local action = ReadSlotAction(slot)
+            if action then
+                parts[#parts + 1] = ("%d=%s%s"):format(slot, Describe(action.type), Describe(action.id))
+            else
+                parts[#parts + 1] = ("%d=-"):format(slot)
+            end
+        end
+
+        ns:Print(("  bar %d, slots %d-%d (%s): %s"):format(
+            bar, first, last, last <= synced and "synced" or "per character",
+            table.concat(parts, " ")))
+    end
+end
+
 function Sync:Diff()
     local db = Db()
     local classFile = ClassFile()
@@ -1699,6 +1727,7 @@ local HELP = {
     "undo                 - put back the bars the last apply replaced",
     "follow               - toggle applying the template on login",
     "roles                - where each template puts its interrupt",
+    "slots                - every action slot by bar, to match the UI to slot numbers",
 }
 
 local function PrintHelp()
@@ -1750,6 +1779,8 @@ ns:NewFeature({
                 Undo()
             elseif verb == "follow" then
                 ToggleFollow()
+            elseif verb == "slots" then
+                Sync:Slots()
             elseif verb == "roles" then
                 Sync:Roles()
             else
