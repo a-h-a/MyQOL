@@ -48,6 +48,7 @@ local Wow = {
     -- like it worked while writing nothing.
     cursor = nil,
     itemCounts = {},             -- itemID -> how many the character carries
+    refusedPickups = {},         -- spellID -> true: the client will not pick it up
     playerLevel = 80,
     specIndex = 1,
     specName = "Beast Mastery",
@@ -492,6 +493,13 @@ function Wow.install()
 
     _G.C_Spell = {
         PickupSpell = function(spellID)
+            -- A real refusal leaves the cursor empty and gives no reason, and it
+            -- is *not* predicted by IsSpellKnownOrInSpellBook: measured live,
+            -- spells both checks call unknown were placed on an alt. So the mock
+            -- refuses only what a test marks refused, never what looks unknown.
+            if Wow.refusedPickups[spellID] then
+                return
+            end
             Wow.cursor = { kind = "spell", id = spellID }
         end,
         GetSpellInfo = function(spellID)

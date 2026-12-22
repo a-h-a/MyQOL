@@ -1428,6 +1428,21 @@ check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
 Wow.macros[121] = { name = "Burst", icon = 133, body = "/cast Fireball" }
 Wow.macroCounts = { 1, 1 }
 
+-- A pickup the client refuses is explained by the spellbook rather than left as
+-- "the client would not pick it up": a racial or another class's ability is not
+-- in this character's book, and that is the sentence the player can act on.
+Wow.refusedPickups = { [8092] = true }
+Wow.knownSpells = { [8092] = false }
+Wow.actionBar[1] = { type = "spell", id = 8940 }
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+local refused = Wow.output()
+check(refused:find("spell 8092 (not in this character's spellbook)", 1, true),
+    "a refused spell names the spellbook as the reason", refused)
+check(Wow.actionBar[1] == nil, "a refused pickup leaves the slot empty, not shifted")
+Wow.refusedPickups = {}
+Wow.knownSpells = {}
+
 -- Refusals happen before the first write, so a rejected run changes nothing.
 Wow.inCombat = true
 Wow.actionBar[1] = { type = "spell", id = 8940 }

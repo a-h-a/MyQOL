@@ -1149,6 +1149,22 @@ local function PlaceOnSlot(slot)
     return Call(place, slot)
 end
 
+-- The client answers a failed pickup with an empty cursor and no reason. The
+-- spellbook answers a *related* question, which is enough to say something true:
+-- a racial or another class's ability is simply not in this character's book.
+-- It is not a placement predicate - measured live, spells both checks call
+-- unknown (9484, 205364) were placed on an alt without complaint - so it is used
+-- only to word a failure, never to predict one.
+local function ExplainNoPickup(action)
+    if action.type ~= "spell" then
+        return "the client would not pick it up"
+    end
+    if SpellKnowledge(action.id) == "unknown" then
+        return "not in this character's spellbook"
+    end
+    return "the client would not pick it up"
+end
+
 local function PlaceInto(slot, action, macroMap)
     ClearSlot(slot)
 
@@ -1161,7 +1177,7 @@ local function PlaceInto(slot, action, macroMap)
     local cursorOk, cursorType = Call(GetCursorInfo)
     if not cursorOk or cursorType == nil or Util.IsSecret(cursorType) then
         ClearCursor()
-        return false, "the client would not pick it up"
+        return false, ExplainNoPickup(action)
     end
 
     local placed = PlaceOnSlot(slot)

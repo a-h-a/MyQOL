@@ -235,8 +235,13 @@ Skip reasons are deliberate and separate from failures:
 | Skipped | Why |
 | --- | --- |
 | `not in the bags` | the template's item is character-specific; an alt without it keeps the slot empty |
+| `not in this character's spellbook` | the template holds an ability this character does not have — a racial of the template's race, or another class's spell. The spellbook is consulted only to word the failure, never to predict it (see the live note below) |
 | `<type> actions are not synced yet` | companions and pet actions have no pickup path in addon code, so they cannot be reproduced; the slot is left empty rather than wrong |
 | macro `not written` | no macro slot left, or the client refused the write |
+
+The first two repeat on every run by design: a hole the template has and the alt
+cannot fill stays a hole, and it is cheaper to re-report four lines than to carry
+a per-character "ignore this slot" list that drifts from reality.
 
 `undo` runs the same code on the snapshot, with one difference: it does not
 record itself. An undo that stored its own state would be repeatable, and the
@@ -345,7 +350,6 @@ Capture:
    slots now report `granted outside the spellbook` instead of `rejected`.
 
 Apply (bars and macros; talents are still capture-only):
-
 1. On an alt of a class that has a template, `/mq sync diff` first. Note the
    slots it lists — that is exactly what `apply` should touch.
 2. `/mq sync apply`. Expect one line per slot, then
@@ -366,4 +370,26 @@ Apply (bars and macros; talents are still capture-only):
 8. Try `/mq sync apply` during combat and with something held on the cursor: it
    must refuse and change nothing.
 9. Log the template character in and apply there: `already match`, no writes.
+
+### Apply, first live run (2026-12-22)
+
+Priest alt of the template character, same spec (Shadow). The plan was 24 places and
+1 clear; the run reported **`20 placed, 1 cleared, 4 skipped, 0 landed wrong`**
+and every placement read back as written.
+
+What that run settled:
+
+- **The spellbook check is not a placement predicate.** Slots 21 (`9484`) and 23
+  (`205364`) were placed, although `probe` calls both spells rejected by
+  `IsSpellKnownOrInSpellBook` *and* `IsSpellKnown` on the same character. Had
+  apply pre-filtered on those checks, two working buttons would have been left
+  empty. Verify after writing; never predict.
+- **Racials are skipped, not copied.** `7744` (Will of the Forsaken) and `20577`
+  (Cannibalize) came back with an empty cursor: they are the templates' race, not
+  this alt's. Slots left empty, run continued.
+- **Items are character-specific.** `137663` and `224552` were `not in the bags`.
+- The macro half was **not** exercised: this spec's bars 1–3 hold no macro slots,
+  so `CreateMacro` / `EditMacro` / `PickupMacro` have not run in-game yet. Putting
+  one account macro on a bar-1 slot of the template character and applying is the
+  test for that path.
 
