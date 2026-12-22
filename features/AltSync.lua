@@ -2296,6 +2296,15 @@ function Sync:Loadouts()
     end
 
     local active = ActiveLoadout()
+    -- Two answers, and they are not the same question: GetActiveConfigID is the
+    -- config the character is running, GetLastSelectedSavedConfigID is the saved
+    -- loadout the talent UI had selected for this spec. Printing both, next to
+    -- every loadout's ID, is what turns "which set am I looking at" into a read.
+    local selectedOk, selectedID = Call(C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID, specID)
+    if not selectedOk or Util.IsSecret(selectedID) or type(selectedID) ~= "number" or selectedID <= 0 then
+        selectedID = nil
+    end
+
     if type(configIDs) ~= "table" or #configIDs == 0 then
         ns:Print(("spec %s (%s): no saved loadouts, just the one being edited"):format(
             Describe(specIndex), DescribeSpecID(specID)))
@@ -2330,19 +2339,26 @@ function Sync:Loadouts()
         end
 
         local current = (type(active) == "table" and active.configID == configID)
-        ns:Print(("  %d. %s%s - %s"):format(index, name,
-            current and " |cff66ccff(active)|r" or "", bars))
+        local marker = current and " |cff66ccff(active)|r" or ""
+        if not current and selectedID == configID then
+            marker = " |cff66ccff(selected)|r"
+        end
+        ns:Print(("  %d. %s%s%s - %s"):format(index, name,
+            type(configID) == "number" and (" [%d]"):format(configID) or "", marker, bars))
     end
 
     -- The client can have an active config that is not one of the saved
     -- loadouts, and the API it answers with is what a capture stamps, so say so
     -- instead of leaving a list with no marker on it.
     if type(active) == "table" then
-        ns:Print(("  active now: config %d, %s"):format(
-            active.configID, DescribeLoadout(active)))
+        ns:Print(("  active now: config %d, %s%s"):format(
+            active.configID, DescribeLoadout(active),
+            active.savedLoadout == false and " - not in the list above" or ""))
     else
-        ns:Print("  active now: the client did not name an active loadout")
+        ns:Print("  active now: the client did not name an active config")
     end
+    ns:Print(("  selected saved loadout: %s"):format(
+        selectedID and ("config %d"):format(selectedID) or "|cffffaa00none|r"))
 
     if ownBars > 0 then
         ns:Print(("  %d of %d saved loadout(s) keep their own bars; a capture covers one set, so activate each of those and save once per set"):format(

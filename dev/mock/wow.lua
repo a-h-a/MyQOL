@@ -72,6 +72,7 @@ local Wow = {
         canAdd = true,
         changeError = nil,
         activeConfigID = nil,
+        lastSelectedConfigID = nil,
         configIDs = {},
         -- configID -> { name =, usesSharedActionBars = }. A loadout that keeps
         -- its own bars swaps in its own set, which is what the record stamps and
@@ -693,6 +694,11 @@ function Wow.install()
         end,
         GetConfigIDsBySpecID = function()
             return Wow.talents.configIDs
+        end,
+        -- The loadout the talent UI last selected for a spec: a different
+        -- question from GetActiveConfigID, and the client answers both.
+        GetLastSelectedSavedConfigID = function()
+            return Wow.talents.lastSelectedConfigID
         end,
     }
 

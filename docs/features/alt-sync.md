@@ -242,7 +242,7 @@ these two options gets picked:
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
-| `/mq sync loadouts` | this spec's talent loadouts, which one is active, and whether each keeps its own action bars |
+| `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, and whether each keeps its own action bars |
 
 ## Positions are the product
 
@@ -547,6 +547,16 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   private sets are real and the remaining work is capturing per loadout; if the
   bars do not change, the leftover flag is inert and ticking "Use shared action
   bars" on it (or deleting it) is cosmetic cleanup.
+- **"M+ is active" and the client disagreed.** The owner saved the live bars as
+  a loadout (M+) and reported it as the active one, while `GetActiveConfigID`
+  answered `25754 "Shadow"`, absent from `GetConfigIDsBySpecID`. That is two
+  different questions: `GetActiveConfigID` is the config being *run*,
+  `C_ClassTalents.GetLastSelectedSavedConfigID(specID)` is the saved loadout the
+  talent UI had selected (`Blizzard_ClassTalentsFrame.lua:254`). Saving a loadout
+  creates a copy; it does not make the copy the running config until it is
+  loaded. The report now prints every loadout's config ID, marks `(active)` and
+  `(selected)` separately, and ends with both answers, so the next read settles
+  which set the character is really on.
 - **A loadout saved from the current bars reported "own bars" too.** The owner
   saved the live set as a new loadout ("M+") and both saved loadouts read
   `usesSharedActionBars = false`, which suggests private sets are the default in

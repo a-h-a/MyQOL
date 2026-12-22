@@ -1817,12 +1817,28 @@ ns.db.sync.bars = { 1, 2, 3 }
 Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local listed = Wow.output()
-check(listed:find("1. Dungeon |cff66ccff(active)|r - shared bars", 1, true),
-    "loadouts lists the active loadout and its shared bars", listed)
-check(listed:find("2. Raid - |cffffaa00own bars|r", 1, true),
+check(listed:find("1. Dungeon [7] |cff66ccff(active)|r - shared bars", 1, true),
+    "loadouts lists the active loadout with its config ID and shared bars", listed)
+check(listed:find("2. Raid [9] - |cffffaa00own bars|r", 1, true),
     "loadouts marks a loadout with its own bars", listed)
 check(listed:find("1 of 2 saved loadout(s) keep their own bars", 1, true),
     "loadouts says how many sets there are to capture", listed)
+check(listed:find("selected saved loadout: |cffffaa00none|r", 1, true),
+    "loadouts says when the talent UI has no saved loadout selected", listed)
+
+-- The loadout the talent UI has selected and the config the character is running
+-- are two different answers. Both are printed, so "which set am I looking at"
+-- can be read instead of guessed.
+Wow.talents.activeConfigID = 7
+Wow.talents.lastSelectedConfigID = 9
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local both = Wow.output()
+check(both:find("2. Raid [9] |cff66ccff(selected)|r", 1, true),
+    "loadouts marks the selected saved loadout", both)
+check(both:find("selected saved loadout: config 9", 1, true),
+    "loadouts names the selected config", both)
+Wow.talents.lastSelectedConfigID = nil
 
 -- The active config is not always one of the saved loadouts. A list with no
 -- marker anywhere would be unreadable, and a capture stamps the active config,
