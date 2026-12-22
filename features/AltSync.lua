@@ -217,6 +217,51 @@ local function MainBarPageBlocker()
     return nil
 end
 
+-- A talent loadout can keep its own action bars: the loadout edit dialog exposes
+-- C_ClassTalents.SetUsesSharedActionBars, and C_Traits.GetConfigInfo answers it
+-- back as `usesSharedActionBars` (default true). A private-bar loadout swaps its
+-- own set in when it is activated, so the live slots then describe that loadout
+-- rather than the spec. The name is stored too: it is what the player recognises
+-- in `/mq sync show`, and unlike configID it survives re-importing a loadout.
+--
+-- GetConfigInfo is documented `MayReturnNothing`, so a missing answer still
+-- yields the config ID and leaves the rest nil; a nil `sharedBars` means "the
+-- client did not say", never "shared".
+local function ActiveLoadout()
+    local idOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
+    if not idOk or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
+        return nil
+    end
+
+    local loadout = { configID = configID }
+    local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
+    if not infoOk or type(info) ~= "table" then
+        return loadout
+    end
+
+    if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
+        loadout.name = info.name
+    end
+    if not Util.IsSecret(info.usesSharedActionBars)
+        and type(info.usesSharedActionBars) == "boolean" then
+        loadout.sharedBars = info.usesSharedActionBars
+    end
+    return loadout
+end
+
+-- `"Dungeon" (own bars)` in reports and refusals: the loadout name is what the
+-- player recognises, the bar-set word is what decides where a write lands.
+local function DescribeLoadout(loadout)
+    if type(loadout) ~= "table" then
+        return "no loadout"
+    end
+    local name = loadout.name and ("\"%s\""):format(loadout.name) or "unnamed loadout"
+    if type(loadout.sharedBars) ~= "boolean" then
+        return name .. " (bar set unknown)"
+    end
+    return name .. (loadout.sharedBars and " (shared bars)" or " (own bars)")
+end
+
 --------------------------------------------------------------------------
 -- Saved data
 --
@@ -464,6 +509,30 @@ local function PagesMismatch(record)
     end
     return ("the template was captured over %s but this character syncs %s; capture it again"):format(
         PageList(have), PageList(want))
+end
+
+-- A loadout with its own bars makes the live slots that loadout's set, not the
+-- spec's. Writing a shared-bar template into a private-bar loadout (or the other
+-- way round) puts the right abilities into the wrong set, where the next loadout
+-- switch hides them again. Unknown on either side is not a mismatch: the client
+-- may simply not answer, and refusing then would block every apply on a build
+-- that predates the flag.
+local function LoadoutMismatch(record)
+    local stored = type(record) == "table" and record.loadout or nil
+    if type(stored) ~= "table" or type(stored.sharedBars) ~= "boolean" then
+        return nil
+    end
+
+    local live = ActiveLoadout()
+    if type(live) ~= "table" or type(live.sharedBars) ~= "boolean" then
+        return nil
+    end
+    if live.sharedBars == stored.sharedBars then
+        return nil
+    end
+
+    return ("the template was captured on %s but this character is on %s; bars are per loadout when a loadout keeps its own"):format(
+        DescribeLoadout(stored), DescribeLoadout(live))
 end
 
 -- Two different questions: IsSpellKnownOrInSpellBook asks about the spellbook,
@@ -773,6 +842,10 @@ function Sync:Capture(source)
         source = source or "manual",
         specIndex = specIndex,
         specID = specID,
+        -- Which loadout these bars belong to. It is metadata for the report and
+        -- for the shared/own mismatch check, not part of the layout comparison:
+        -- renaming a loadout must not stack a revision.
+        loadout = ActiveLoadout(),
         pages = CopyPages(SyncedPages()),
         signature = Signature(bars),
         bars = bars,
@@ -813,6 +886,9 @@ function Sync:Capture(source)
         existing.bars = record.bars
         if type(record.specID) == "number" and record.specID > 0 then
             existing.specID = record.specID
+        end
+        if record.loadout then
+            existing.loadout = record.loadout
         end
         if record.talents then
             existing.talents = record.talents
@@ -1493,6 +1569,11 @@ function Sync:Apply(record)
         return nil, mismatch
     end
 
+    local loadoutMismatch = LoadoutMismatch(record)
+    if loadoutMismatch then
+        return nil, loadoutMismatch
+    end
+
     local bars, stats = SweepBars()
     if stats.secret > 0 then
         return nil, ("%d current slot(s) came back secret"):format(stats.secret)
@@ -1781,10 +1862,11 @@ function Sync:Show()
         -- A record written before the signature existed shows "-" rather than
         -- a nil that reads like a bug; the next capture fills it in.
         local signature = record.signature or "-"
-        ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, captured %s%s"):format(
+        ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s%s"):format(
             Describe(specIndex), DescribeSpecID(record.specID), record.filled or 0,
             signature, #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
+            DescribeLoadout(record.loadout),
             DescribeAge(record.capturedAt),
             stale and " |cffffaa00(stale)|r" or ""))
     end
@@ -2112,6 +2194,72 @@ local function FollowOnLogin()
     end)
 end
 
+-- Read-only, and the answer to "which bar set am I actually looking at": every
+-- loadout of the current spec, which one is active, and whether it keeps its own
+-- bars. A private-bar loadout swaps its own set in, so the slots a capture would
+-- file belong to that loadout, not to the spec.
+function Sync:Loadouts()
+    local specIndex = CurrentSpec()
+    local specID, specName = SpecInfo(specIndex)
+    if not specIndex then
+        ns:Print("cannot identify this character's spec")
+        return
+    end
+
+    local idsOk, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if not idsOk then
+        ns:Print("this client cannot list talent loadouts (C_ClassTalents.GetConfigIDsBySpecID)")
+        return
+    end
+
+    local active = ActiveLoadout()
+    if type(configIDs) ~= "table" or #configIDs == 0 then
+        ns:Print(("spec %s (%s): no saved loadouts, just the one being edited"):format(
+            Describe(specIndex), DescribeSpecID(specID)))
+        return
+    end
+
+    ns:Print(("spec %s (%s%s): %d loadout(s)"):format(
+        Describe(specIndex), DescribeSpecID(specID),
+        specName and (" " .. specName) or "", #configIDs))
+
+    local ownBars, sharedBars = 0, 0
+    for index, configID in ipairs(configIDs) do
+        local infoOk, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
+        local name, shared = "unnamed", nil
+        if infoOk and type(info) == "table" then
+            if not Util.IsSecret(info.name) and type(info.name) == "string" and info.name ~= "" then
+                name = info.name
+            end
+            if not Util.IsSecret(info.usesSharedActionBars)
+                and type(info.usesSharedActionBars) == "boolean" then
+                shared = info.usesSharedActionBars
+            end
+        end
+
+        local bars = "bar set unknown"
+        if shared == true then
+            bars = "shared bars"
+            sharedBars = sharedBars + 1
+        elseif shared == false then
+            bars = "|cffffaa00own bars|r"
+            ownBars = ownBars + 1
+        end
+
+        local current = (type(active) == "table" and active.configID == configID)
+        ns:Print(("  %d. %s%s - %s"):format(index, name,
+            current and " |cff66ccff(active)|r" or "", bars))
+    end
+
+    if ownBars > 0 then
+        ns:Print(("  %d of %d loadout(s) keep their own bars; /mq sync captures only the active loadout's set, so activate each of those and save once per set"):format(
+            ownBars, #configIDs))
+    else
+        ns:Print(("  every loadout shares the spec's one bar set (%d shared); nothing to capture twice"):format(
+            sharedBars))
+    end
+end
+
 local HELP = {
     "probe                - report whether bars, macros and talents are readable",
     "template             - make this character the template for its class",
@@ -2124,6 +2272,7 @@ local HELP = {
     "roles                - where each template puts its interrupt",
     "bars                 - which bars a template covers (show, or set: 1 2 3)",
     "slots                - every action slot by bar, to match the UI to slot numbers",
+    "loadouts             - this spec's talent loadouts and which bar set each uses",
 }
 
 local function PrintHelp()
@@ -2182,6 +2331,8 @@ ns:NewFeature({
                 Sync:Slots()
             elseif verb == "roles" then
                 Sync:Roles()
+            elseif verb == "loadouts" then
+                Sync:Loadouts()
             else
                 PrintHelp()
             end

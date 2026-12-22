@@ -1788,6 +1788,95 @@ Wow.actionBar = {}
 Wow.clearMessages()
 
 --------------------------------------------------------------------------
+-- Alt sync: talent loadouts and the bar set they use
+--
+-- A loadout can keep its own bars ("Use shared action bars" unticked), so the
+-- live slots may describe a loadout rather than the spec. The record stamps the
+-- active loadout; apply refuses a shared/own mismatch instead of writing the
+-- right abilities into the wrong set.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+Wow.talents = {
+    activeConfigID = 7,
+    configIDs = { 7, 9 },
+    configInfo = {
+        [7] = { name = "Dungeon", usesSharedActionBars = true },
+        [9] = { name = "Raid", usesSharedActionBars = false },
+    },
+    importString = string.rep("B", 105),
+    serializationVersion = 2,
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.db.sync.bars = { 1, 2, 3 }
+
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local listed = Wow.output()
+check(listed:find("1. Dungeon |cff66ccff(active)|r - shared bars", 1, true),
+    "loadouts lists the active loadout and its shared bars", listed)
+check(listed:find("2. Raid - |cffffaa00own bars|r", 1, true),
+    "loadouts marks a loadout with its own bars", listed)
+check(listed:find("1 of 2 loadout(s) keep their own bars", 1, true),
+    "loadouts says how many sets there are to capture", listed)
+
+ns.HandleCommand("sync save")
+local loadoutRecord = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+check(loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name == "Dungeon",
+    "the record stamps the active loadout", loadoutRecord and loadoutRecord.loadout and loadoutRecord.loadout.name)
+check(loadoutRecord and loadoutRecord.loadout.sharedBars == true,
+    "the record stamps whether that loadout shares the bars")
+
+Wow.clearMessages()
+ns.HandleCommand("sync show")
+check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
+    "show names the loadout the template came from", Wow.output())
+
+-- Renaming a loadout is not a layout change: no new revision, but the label
+-- follows.
+Wow.talents.configInfo[7].name = "Dungeon (new)"
+ns.HandleCommand("sync save")
+local renamed = ns.db.sync.templates["HUNTER"][1]
+check(renamed == loadoutRecord, "renaming a loadout does not stack a revision")
+check(renamed.loadout.name == "Dungeon (new)", "the label follows the loadout name",
+    renamed.loadout.name)
+
+-- Apply on an alt whose active loadout keeps its own bars: the template's slots
+-- would land in a set that loadout does not show.
+Wow.playerName = "Alt"
+Wow.talents.activeConfigID = 9
+local mismatched, mismatchReason = ns.AltSync:Apply(renamed)
+check(mismatched == nil, "apply refuses a shared/own bar-set mismatch")
+check(tostring(mismatchReason):find('(shared bars)', 1, true)
+    and tostring(mismatchReason):find('(own bars)', 1, true),
+    "the mismatch names both bar sets", mismatchReason)
+
+-- Same loadout bar set, different name: not a mismatch.
+Wow.talents.configInfo[9].usesSharedActionBars = true
+local sameSet, sameSetReason = ns.AltSync:Apply(renamed)
+check(sameSet ~= nil or not tostring(sameSetReason):find("bar set", 1, true),
+    "a matching bar set is not refused", sameSetReason)
+
+-- A client that cannot report the flag never blocks.
+Wow.talents.configInfo[9] = nil
+local unknownReport, unknownReason = ns.AltSync:Apply(renamed)
+check(unknownReport ~= nil or not tostring(unknownReason):find("captured on", 1, true),
+    "an unknown bar-set flag does not block apply", unknownReason)
+
+Wow.talents = {
+    canEdit = true, canChange = true, canAdd = true, changeError = nil,
+    activeConfigID = nil, configIDs = {}, configInfo = {},
+    importString = "", serializationVersion = 2,
+}
+Wow.playerName = "Tester"
+Wow.actionBar = {}
+Wow.clearMessages()
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 

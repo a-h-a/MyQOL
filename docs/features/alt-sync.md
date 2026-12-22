@@ -149,6 +149,18 @@ an existing one by name and body before anything is created.
   Feather (121536) on slot 11.
 - Bars are `NUM_ACTIONBAR_PAGES` (6) × `NUM_ACTIONBAR_BUTTONS` (12) slots, page
   `N` owning `N*12-11 .. N*12` (`Blizzard_ActionBar/Shared/ActionButtonUtil.lua`).
+- **Loadouts can own their bars.** A character has several talent loadouts per
+  spec, and each one carries `usesSharedActionBars` (`C_Traits.GetConfigInfo`),
+  toggled by the "Use shared action bars" checkbox in the loadout edit dialog
+  (`Blizzard_ClassTalentLoadoutEditDialog.lua`, `C_ClassTalents.SetUsesSharedActionBars`).
+  Shared (the default) means the spec's one set; unticked means that loadout
+  swaps in a set of its own when activated. So the bar sets per spec are one
+  shared set plus one per loadout that opted out. The number of loadouts is
+  server-side: `C_ClassTalents.CanCreateNewConfig()` gates the button.
+  Consequences here: only the **active** config's bars are readable or writable
+  (no API reaches another config's slots), while `GenerateImportString(configID)`
+  takes any config, so talent strings could be captured for all loadouts in one
+  pass where bars cannot.
 - Write path: `C_Spell.PickupSpell` / `PickupMacro` / `C_Item.PickupItem` then
   `PlaceAction(slot)` or `C_ActionBar.PutActionInSlot(slot)`, out of combat.
 - **Bars belong to a spec, not to the character.** The action bar code has no
@@ -225,6 +237,7 @@ these two options gets picked:
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
+| `/mq sync loadouts` | this spec's talent loadouts, which one is active, and whether each keeps its own action bars |
 
 ## Positions are the product
 
@@ -264,8 +277,14 @@ Both require being out of combat.
 `/mq sync apply` executes the plan that `diff` printed, in this order:
 
 1. **Refuse or nothing.** Combat, a vehicle, something already on the cursor, a
-   secret slot, or an empty stored record all refuse the *whole* run before the
+   non-normal main-bar page, another addon that owns bars
+   (`TalentLoadoutManager`, `MySlot`), a secret slot, a stored record from a
+   different bar set, or an empty record all refuse the *whole* run before the
    first write. There is no half-applied state to clean up afterwards.
+   The loadout check compares the record's `usesSharedActionBars` with the live
+   one: a template captured on a loadout with its own bars is not written into a
+   shared-bar loadout, or the other way round. An unknown flag on either side is
+   not a mismatch — a client that cannot answer must not block every apply.
 2. **Snapshot.** The current bars and their macros are stored in
    `sync.undo[charKey]` so `undo` can put them back.
 3. **Macros.** For every macro the plan actually places, an existing macro with

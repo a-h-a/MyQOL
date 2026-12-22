@@ -73,6 +73,10 @@ local Wow = {
         changeError = nil,
         activeConfigID = nil,
         configIDs = {},
+        -- configID -> { name =, usesSharedActionBars = }. A loadout that keeps
+        -- its own bars swaps in its own set, which is what the record stamps and
+        -- what apply compares against.
+        configInfo = {},
         importString = "",
         serializationVersion = 2,
     },
@@ -695,6 +699,13 @@ function Wow.install()
     _G.C_Traits = {
         GenerateImportString = function()
             return Wow.talents.importString
+        end,
+        GetConfigInfo = function(configID)
+            local info = Wow.talents.configInfo[configID]
+            if not info then
+                return nil
+            end
+            return { name = info.name, usesSharedActionBars = info.usesSharedActionBars }
         end,
         GetLoadoutSerializationVersion = function()
             return Wow.talents.serializationVersion
