@@ -32,6 +32,7 @@ local Wow = {
     secretActionFields = false,  -- answer with a secret value instead of the id
     secret = {},                 -- sentinel issecretvalue recognizes when installed
     knownSpells = {},            -- spellID -> false means "not in the spellbook"
+    grantedSpells = {},          -- spellID -> true means "known, not in the book"
     baseSpells = {},             -- spellID -> base spell ID for the probe
     macroCounts = { 0, 0 },
     macros = {},
@@ -438,6 +439,11 @@ function Wow.install()
         IsSpellKnownOrInSpellBook = function(spellID)
             return Wow.knownSpells[spellID] ~= false, spellID
         end,
+        -- The second question: an ability the client grants without listing it
+        -- ("temporarily-granted abilities", per the API documentation).
+        IsSpellKnown = function(spellID)
+            return Wow.grantedSpells[spellID] == true
+        end,
         FindBaseSpellByID = function(spellID)
             return Wow.baseSpells[spellID] or spellID
         end,
@@ -480,8 +486,10 @@ function Wow.install()
     _G.GetSpecialization = function()
         return Wow.specIndex
     end
+    -- specId comes first, then the name; reading it the other way round put an
+    -- icon fileID where the spec ID belongs.
     _G.GetSpecializationInfo = function()
-        return Wow.specName, nil, nil, Wow.specID
+        return Wow.specID, Wow.specName, nil, 999, "DAMAGER"
     end
 
     _G.C_ClassTalents = {

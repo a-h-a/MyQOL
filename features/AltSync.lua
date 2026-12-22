@@ -111,6 +111,27 @@ local function CurrentSpec()
     return index
 end
 
+-- GetSpecializationInfo(specIndex) -> specId, name, description, icon, role.
+-- The ID comes *first*; reading the fourth value yields the icon fileID, which
+-- is how a trait-tree number once ended up filed as a spec ID here.
+local function SpecInfo(index)
+    if index == nil then
+        return nil, nil
+    end
+
+    local ok, specID, name = Call(GetSpecializationInfo, index)
+    if not ok then
+        return nil, nil
+    end
+    if Util.IsSecret(specID) or type(specID) ~= "number" then
+        specID = nil
+    end
+    if Util.IsSecret(name) or type(name) ~= "string" then
+        name = nil
+    end
+    return specID, name
+end
+
 --------------------------------------------------------------------------
 -- Saved data
 --
@@ -145,16 +166,29 @@ local function BarDimensions()
     return tonumber(NUM_ACTIONBAR_PAGES) or 6, tonumber(NUM_ACTIONBAR_BUTTONS) or 12
 end
 
-local function IsKnownSpell(spellID)
+-- Two different questions: IsSpellKnownOrInSpellBook asks about the spellbook,
+-- IsSpellKnown also covers abilities the client grants without listing them
+-- ("temporarily-granted abilities", per its own documentation). A slot holding
+-- a granted ability is placeable on this character even though the spellbook
+-- check rejects it, so both answers are needed.
+local function SpellKnowledge(spellID)
     if type(spellID) ~= "number" or Util.IsSecret(spellID) then
         return nil
     end
 
-    local ok, known = Call(C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
-    if not ok or Util.IsSecret(known) then
-        return nil
+    local bookOk, inBook = Call(C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
+    local knownOk, known = Call(C_SpellBook and C_SpellBook.IsSpellKnown, spellID)
+
+    if bookOk and inBook == true and not Util.IsSecret(inBook) then
+        return "book"
     end
-    return known and true or false
+    if knownOk and known == true and not Util.IsSecret(known) then
+        return "granted"
+    end
+    if bookOk or knownOk then
+        return "unknown"
+    end
+    return nil
 end
 
 -- Returns the slots that hold an action, plus counts. A secret slot is
@@ -163,8 +197,8 @@ local function SweepBars()
     local pages, perPage = BarDimensions()
     local slots = {}
     local stats = {
-        total = pages * perPage, filled = 0, secret = 0,
-        spells = 0, known = 0, unknown = 0, skipped = {},
+        total = pages * perPage, filled = 0, secret = 0, spells = 0,
+        known = 0, granted = 0, unknown = 0, unreadable = 0, skipped = {},
     }
 
     for slot = 1, stats.total do
@@ -178,14 +212,19 @@ local function SweepBars()
 
                 if actionType == "spell" then
                     stats.spells = stats.spells + 1
-                    local known = IsKnownSpell(id)
-                    if known == true then
+                    local knowledge = SpellKnowledge(id)
+                    if knowledge == "book" then
                         stats.known = stats.known + 1
-                    elseif known == false then
+                    elseif knowledge == "granted" then
+                        stats.known = stats.known + 1
+                        stats.granted = stats.granted + 1
+                    elseif knowledge == "unknown" then
                         stats.unknown = stats.unknown + 1
                         if #stats.skipped < 8 then
                             stats.skipped[#stats.skipped + 1] = { slot = slot, id = id }
                         end
+                    else
+                        stats.unreadable = stats.unreadable + 1
                     end
                 end
             end
@@ -193,6 +232,27 @@ local function SweepBars()
     end
 
     return slots, stats
+end
+
+-- A short fingerprint of the whole bar, so `show` can prove that a capture
+-- noticed a change. Slot count alone cannot: moving one ability leaves it at
+-- 55. Plain modular arithmetic keeps it exact in Lua 5.1 (no bit library).
+local TYPE_CODES = { spell = 1, macro = 2, item = 3, summon = 4, mount = 5 }
+
+local function Signature(bars)
+    local pages, perPage = BarDimensions()
+    local hash = 7
+
+    for slot = 1, pages * perPage do
+        local action = bars[slot]
+        if action then
+            local id = type(action.id) == "number" and action.id or 0
+            local code = TYPE_CODES[action.type] or 9
+            hash = (hash * 31 + slot * 17 + id * 3 + code) % 2147483647
+        end
+    end
+
+    return ("%08x"):format(hash)
 end
 
 --------------------------------------------------------------------------
@@ -260,16 +320,16 @@ local function CaptureTalents()
         return nil
     end
 
-    local specOk, specIndex = Call(GetSpecialization)
-    local specInfoOk, _, _, _, specID = Call(GetSpecializationInfo, specOk and specIndex or 0)
+    local specIndex = CurrentSpec()
+    local specID = SpecInfo(specIndex)
     local versionOk, version = Call(C_Traits and C_Traits.GetLoadoutSerializationVersion)
 
     return {
         importString = importString,
         serializationVersion = versionOk and version or nil,
         configID = configID,
-        specID = specInfoOk and specID or nil,
-        specIndex = specOk and specIndex or nil,
+        specID = specID,
+        specIndex = specIndex,
     }
 end
 
@@ -347,11 +407,15 @@ function Sync:Capture(source)
         return nil, "spec changed while capturing"
     end
 
+    local specID = SpecInfo(specIndex)
+
     local record = {
         capturedAt = time(),
         capturedBy = charKey,
         source = source or "manual",
         specIndex = specIndex,
+        specID = specID,
+        signature = Signature(bars),
         bars = bars,
         filled = stats.filled,
         macros = CaptureMacros(bars),
@@ -381,13 +445,13 @@ function Sync:Capture(source)
             source = existing.source,
             bars = existing.bars,
             filled = existing.filled,
+            signature = existing.signature,
             macros = existing.macros,
             talents = existing.talents,
         }
         record.previous.previous = nil
     end
 
-    record.specID = record.talents and record.talents.specID or existing and existing.specID
     perClass[specIndex] = record
     return record, "stored"
 end
@@ -441,15 +505,20 @@ local function ProbeBars()
 
     local slots, stats = SweepBars()
     ns:Print(("  slots: %d filled, %d unreadable (secret)"):format(stats.filled, stats.secret))
-    ns:Print(("  spell slots: %d known, %d not known, %d unknown-secret"):format(
-        stats.known, stats.unknown, stats.spells - stats.known - stats.unknown))
+    -- "Granted" means the client says the character has the ability without
+    -- listing it in the spellbook; an import must not treat those as missing.
+    ns:Print(("  spell slots: %d known (%d granted outside the spellbook), %d rejected, %d unreadable"):format(
+        stats.known, stats.granted, stats.unknown, stats.unreadable))
 
-    -- The spellbook check is the filter an import depends on, so a slot it
-    -- rejects has to be named before it is trusted to skip anything.
+    -- The knowledge check is the filter an import depends on, so a slot it
+    -- rejects has to be named, with both answers, before it is trusted.
     for _, skipped in ipairs(stats.skipped) do
         local baseOk, baseID = Call(C_SpellBook and C_SpellBook.FindBaseSpellByID, skipped.id)
-        ns:Print(("    slot %2d: spell %s not in the spellbook (base %s)"):format(
-            skipped.slot, Describe(skipped.id), baseOk and Describe(baseID) or "?"))
+        local bookOk, inBook = Call(C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook, skipped.id)
+        local knownOk, known = Call(C_SpellBook and C_SpellBook.IsSpellKnown, skipped.id)
+        ns:Print(("    slot %2d: spell %s rejected (base %s, inBook %s, known %s)"):format(
+            skipped.slot, Describe(skipped.id), baseOk and Describe(baseID) or "?",
+            bookOk and Describe(inBook) or "?", knownOk and Describe(known) or "?"))
     end
 
     local shown = 0
@@ -524,12 +593,12 @@ local function ProbeTalents()
         changeOk and Describe(canAdd) or "unavailable", Describe(changeError)))
 
     local specIndex = CurrentSpec()
-    local specInfoOk, _, _, _, specID = Call(GetSpecializationInfo, specIndex or 0)
+    local specID = SpecInfo(specIndex)
 
     local activeOk, activeConfigID = Call(C_ClassTalents.GetActiveConfigID)
-    local listOk, configIDs = Call(C_ClassTalents.GetConfigIDsBySpecID, specInfoOk and specID or nil)
+    local listOk, configIDs = Call(C_ClassTalents.GetConfigIDsBySpecID, specID)
     ns:Print(("  talents: spec %s (ID %s), active config %s, %s saved"):format(
-        Describe(specIndex), Describe(specInfoOk and specID or nil),
+        Describe(specIndex), Describe(specID),
         activeOk and Describe(activeConfigID) or "unknown",
         Describe(listOk and configIDs and #configIDs or nil)))
 
@@ -548,13 +617,13 @@ local function ProbeTalents()
 end
 
 function Sync:Probe()
-    local name = CharKey() or "unknown"
     local specIndex = CurrentSpec()
-    local specOk, specName = Call(GetSpecializationInfo, specIndex or 0)
+    local specID, specName = SpecInfo(specIndex)
 
     ns:Print(("alt sync probe (%s %s, level %s, %s)"):format(
-        Describe(name), Describe(ClassFile()), Describe(UnitLevel("player")),
-        specOk and Describe(specName) or "unknown spec"))
+        Describe(CharKey() or "unknown"), Describe(ClassFile()), Describe(UnitLevel("player")),
+        specName and ("%s %s"):format(specName, Describe(specID))
+            or ("spec " .. Describe(specIndex))))
 
     ns:Print(("  state: combat=%s vehicle=%s cursor=%s"):format(
         Describe(InCombatLockdown and InCombatLockdown() or false),
@@ -613,9 +682,9 @@ function Sync:Show()
     for _, specIndex in ipairs(specs) do
         local record = perClass[specIndex]
         local stale = (record.capturedAt or 0) < newest
-        ns:Print(("  spec %s (ID %s): %d slots, %d macro(s), talents %s, captured %s%s"):format(
+        ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, captured %s%s"):format(
             Describe(specIndex), Describe(record.specID), record.filled or 0,
-            #(record.macros or {}),
+            Describe(record.signature), #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
             DescribeAge(record.capturedAt),
             stale and " |cffffaa00(stale)|r" or ""))

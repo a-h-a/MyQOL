@@ -868,15 +868,32 @@ ns.HandleCommand("sync probe")
 local probe = table.concat(Wow.messages, "\n")
 check(probe:find("3 filled", 1, true), "the probe counts filled slots", probe)
 check(Wow.actionBarReads == 72, "the sweep covers all six pages", Wow.actionBarReads)
-check(probe:find("1 known, 1 not known", 1, true), "spell knowledge is checked", probe)
-check(probe:find("spell 999 not in the spellbook (base 111)", 1, true),
-    "a rejected slot is named with its base spell", probe)
+check(probe:find("1 known (0 granted outside the spellbook), 1 rejected", 1, true),
+    "spell knowledge is checked", probe)
+check(probe:find("spell 999 rejected (base 111, inBook false, known false)", 1, true),
+    "a rejected slot is named with both answers and its base spell", probe)
 check(probe:find("cap 120 / 30", 1, true), "macro caps come from Constants.MacroConsts", probe)
 check(probe:find("121 (character): AltOnly", 1, true),
     "character macros are read past the account cap", probe)
 check(probe:find("ID 253", 1, true), "the spec ID is reported, not just the index", probe)
 check(probe:find("import string 120 chars", 1, true), "the talent string is measured", probe)
 check(probe:find("verdict: bars readable", 1, true), "readable bars are called readable", probe)
+
+-- The two knowledge questions disagree for abilities the client grants without
+-- listing them in the spellbook. Such a slot is placeable on this character and
+-- must not be reported as rejected, or an import would silently drop it.
+local ns = freshLoad()
+Wow.actionBar = { [1] = { type = "spell", id = 9484 } }
+Wow.knownSpells = { [9484] = false }
+Wow.grantedSpells = { [9484] = true }
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+Wow.clearMessages()
+ns.HandleCommand("sync probe")
+local granted = table.concat(Wow.messages, "\n")
+check(granted:find("1 known (1 granted outside the spellbook), 0 rejected", 1, true),
+    "a granted ability counts as known, not as rejected", granted)
+Wow.grantedSpells = {}
 
 -- A client that marks bar contents secret is the outcome the design hinges
 -- on, and the probe must report it instead of raising.
@@ -977,6 +994,13 @@ local changed = ns.db.sync.templates["HUNTER"][1]
 check(changed ~= record, "a changed layout stores a new record")
 check(changed.previous and changed.previous.filled == 2, "the previous revision is kept",
     changed.previous and changed.previous.filled)
+-- Slot count cannot show that a move was noticed: both layouts hold two slots.
+-- The signature can, and that is what `show` prints.
+check(record.signature and changed.signature and record.signature ~= changed.signature,
+    "a moved ability changes the signature",
+    tostring(record.signature) .. " -> " .. tostring(changed.signature))
+check(changed.previous.signature == record.signature,
+    "the previous revision keeps its own signature")
 
 -- A secret read is not evidence that the bars are empty.
 _G.issecretvalue = function(value)

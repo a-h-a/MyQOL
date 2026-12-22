@@ -62,15 +62,23 @@ first turns "skipped: spell not known" into "applied". `undo` is re-applying
 the snapshot taken before the apply, and re-applying costs nothing.
 
 **Spell availability is checked, not assumed.** A lower-level alt of the same
-class cannot place spells it does not know:
+class cannot place spells it does not know. Two different questions are
+involved, and only using the first one silently drops real slots:
 
 ```lua
-C_SpellBook.IsSpellKnownOrInSpellBook(spellID)
+C_SpellBook.IsSpellKnownOrInSpellBook(spellID)  -- in the spellbook
+C_SpellBook.IsSpellKnown(spellID)               -- known, may be granted
 ```
 
-That single check removes racials, level-gated abilities, talent-gated
-abilities and the other spec's spells without any table of our own. Slots that
-fail it are skipped and counted, never silently dropped.
+The client's own documentation for `IsSpellKnown` says it "can also return true
+for spells that aren't in the spellbook, such as temporarily-granted
+abilities". On the live priest, slots 21/23 and 66/67 held `9484` (Shackle
+Undead) and `205364`, both rejected by the spellbook check while the character
+can obviously cast them. So "known by either" counts as placeable, and the
+probe keeps the two answers separate: a granted ability is *known*, not
+*rejected*. That check still removes racials, level-gated abilities and the
+other spec's spells without any table of our own, and slots it rejects are
+skipped and counted, never silently dropped.
 
 **Macros are remapped, never rewritten.** Bars reference macros by index (1–120
 account, 121+ character), so an import builds an index map and rewrites slots
@@ -131,7 +139,7 @@ an existing one by name and body before anything is created.
 | `/mq sync probe` | read-only report, described below |
 | `/mq sync template` | make this character the template for its class, and capture immediately |
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
-| `/mq sync show` | templates stored for this class, with age and a stale marker |
+| `/mq sync show` | templates stored for this class: slots, signature, age, stale marker |
 
 ## Capture rules
 
@@ -166,21 +174,28 @@ An unchanged layout does not stack revisions: the record's `capturedAt` moves,
 
 ### Probe, verified on a live client (2026-12-10)
 
-Priest, level 90, spec 3 (shadow `136207`), 34 account + 16 character macros:
+Priest template character, level 90, spec 3 (Shadow, spec ID `258`), 34 account
++ 16 character macros:
 
-- `verdict: bars readable` — 55 filled slots, **0 secret**, 35 spell slots of
-  which 31 were known. The bar half is real; capture is possible as designed.
-- `active config 25754, 0 saved` — an active talent config with **no** saved
-  loadouts, which is exactly the case the import-string storage exists for.
-  A loadout-name design would have found nothing to save here.
+- `verdict: bars readable` — 55 filled slots, **0 secret**, 35 spell slots.
+  The bar half is real; capture is possible as designed.
 - import string 105 chars, serialization version 2, `ExportUtil` and
   `ImportDataStreamMixin` present, `Blizzard_PlayerSpells` **not** loaded, so
   the decoder can be built without loading the talent UI.
 - `MAX_ACCOUNT_MACROS` / `MAX_CHARACTER_MACROS` print `nil` as globals — see
-  the constants note above.
-- 4 spell slots fail `IsSpellKnownOrInSpellBook`. That filter decides what an
-  import skips, so the probe now names those slots and their base spell; no
-  import should be trusted until those four are explained.
+  the constants note above. Character macros confirmed at index 121.
+- 4 spell slots are rejected by the spellbook check: `9484` and `205364`, twice
+  each. Both are abilities the character has without the spellbook listing
+  them, which is what forced the two-question check above.
+
+Correction, recorded because it shaped a decision: an earlier run printed
+`spec 3 (ID 136207)` and `0 saved`. Both numbers were wrong — `136207` is the
+spec **icon** fileID, read because `GetSpecializationInfo` returns `specId`
+first and the code took the fourth value. Passing that to
+`GetConfigIDsBySpecID` produced the `0 saved`. The real spec ID is `258`, and
+whether the character has saved loadouts is still unmeasured. The import-string
+storage stands on its own merits (the alt never had the loadout, and loadout
+names are per character), not on that number.
 
 ### Still to check in-game
 
@@ -188,9 +203,13 @@ Capture:
 
 1. `/mq sync template` on the character you want as the template → it reports
    `captured spec N: stored, NN slots, N macro(s)`.
-2. `/mq sync show` → one line per spec, `talents NNN chars`, age `just now`.
-3. Rearrange one bar, `/reload`, then `/mq sync show` → the timestamp moved and
-   the slot count changed.
+2. `/mq sync show` → one line per spec, `sig XXXXXXXX`, `talents NNN chars`,
+   age `just now`.
+3. Move one ability to a different slot, `/reload`, then `/mq sync show` → the
+   slot count is unchanged but `sig` changed. (Slot count cannot prove a
+   capture noticed a move; the signature can.)
 4. `/mq sync save` from an alt of the same class → refused, naming the owner.
+5. Run `/mq sync probe` once to confirm the four previously rejected spell
+   slots now report `granted outside the spellbook` instead of `rejected`.
 
 Apply: not built yet.
