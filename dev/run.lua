@@ -1528,6 +1528,31 @@ check(reapplied:find("1 macro(s): 0 created, 1 reused", 1, true),
 check(Wow.macros[Wow.actionBar[13].id].body == "/cast Fireball",
     "the reused macro still holds the template's body")
 
+-- A template macro that lived in the *general* pool (index below the account
+-- cap) and is no longer there was renamed or deleted account-wide. The alt gets
+-- its own copy, and the report says so instead of silently diverging: later
+-- edits to the general macro will not reach that copy.
+Wow.actionBar[13] = nil
+Wow.macros[Wow.macros and 121 or 121] = nil
+local accountTemplate = {
+    bars = { [13] = { type = "macro", id = 5 } },
+    pages = record.pages,
+    macros = { { index = 5, name = "Gone", icon = 133, body = "/cast Smite" } },
+}
+Wow.clearMessages()
+local generalReport = ns.AltSync:Apply(accountTemplate)
+check(generalReport and generalReport.macrosCreated == 1,
+    "a general macro that is gone is recreated on this character",
+    generalReport and generalReport.macrosCreated)
+local noted = false
+for _, line in ipairs(generalReport and generalReport.lines or {}) do
+    if line:find("was a general macro and is gone", 1, true) then
+        noted = true
+    end
+end
+check(noted, "the report explains the local copy of a missing general macro",
+    table.concat(generalReport and generalReport.lines or {}, " | "))
+
 -- A full character pool is a refusal with a reason, not a fallback into the
 -- account pool: an account macro would show up on every character on the
 -- account. The slot stays empty and the rest of the run still lands.

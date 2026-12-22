@@ -1459,6 +1459,13 @@ end
 
 -- Returns the index this character's bar slot should point at, whether it had
 -- to be created, and the reason it failed.
+--
+-- `entry.index` is where the macro lived on the template: at or below the
+-- account cap it was a general macro, shared by every character. Finding no
+-- match for one of those means it was renamed or deleted on the account since
+-- the capture, so the slot is served by a character macro instead — worth
+-- saying out loud, because the alt's copy will not follow later edits to the
+-- general one.
 local function ResolveMacro(entry)
     local existing = FindMacro(entry)
     if existing then
@@ -1466,6 +1473,13 @@ local function ResolveMacro(entry)
     end
 
     local index, reason, created = NewMacro(entry)
+    if created and type(entry.index) == "number" then
+        local accountCap = MacroCapsList()
+        if entry.index <= accountCap then
+            return index, true, nil,
+                ("the template's copy was a general macro and is gone; this character got its own copy")
+        end
+    end
     return index, created == true, reason
 end
 
@@ -1683,13 +1697,17 @@ function Sync:Apply(record)
 
     for _, entry in ipairs(record.macros or {}) do
         if needed[entry.index] then
-            local index, created, macroReason = ResolveMacro(entry)
+            local index, created, macroReason, note = ResolveMacro(entry)
             if index then
                 macroMap[entry.index] = index
                 if created then
                     report.macrosCreated = report.macrosCreated + 1
                 else
                     report.macrosReused = report.macrosReused + 1
+                end
+                if note then
+                    report.lines[#report.lines + 1] = ("  macro %s: |cffffaa00%s|r"):format(
+                        tostring(entry.name), note)
                 end
             else
                 report.lines[#report.lines + 1] = ("  macro %s: |cffff5555not written|r (%s)"):format(

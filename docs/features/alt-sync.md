@@ -451,8 +451,11 @@ same class and spec), meaning a step ran in game and its result was read back:
 
 Never run in game, so treat as unproven:
 
-- `CreateMacro` / `EditMacro` (`0 created` every time; delete the alt's macro and
-  apply to exercise it).
+- `CreateMacro` / `EditMacro` (`0 created` every time). The recipe is a
+  **character** macro on the template: account macros are shared by every
+  character (pool 1-120), so the alt already has them and reuse always wins.
+  Never delete an account macro to force creation — it is shared, so it
+  disappears from the template character too.
 - `undo`, and the `follow` opt-in (apply on login).
 - The refusal paths: combat, vehicle, cursor, main-bar page, another bar-holding
   addon, bar-set mismatch, pages mismatch. Each is offline-tested only.
@@ -543,13 +546,20 @@ so the same apply exercises the half that had never run. Diff said
 **`15 placed, 3 cleared, 4 skipped, 0 landed wrong`** and
 **`1 macro(s): 0 created, 1 reused`**.
 
-- **`PickupMacro` works and reuse works.** The alt already had a character macro
-  with the same name *and* body, so the template's index 17 was remapped onto the
-  alt's index instead of creating a second copy. That is the branch that protects
-  against the 120 + 30 pool leaking one macro per apply.
+- **`PickupMacro` works and reuse works.** `MixPet` is a *general* macro: the
+  account pool is shared by every character, so the alt already had it under the
+  same index and reuse found it by name and body. That is the branch that protects
+  against the 120 + 30 pool leaking one macro per apply. It also means this run
+  proves the general case only — a character macro (pool 121+) is the one that
+  needs remapping, and the offline suite covers that path.
 - **`CreateMacro` / `EditMacro` are still unverified**: `0 created` means the
-  creation branch did not run. Deleting the alt's `MixPet` and applying again is
-  the test, and it should report `1 created`.
+  creation branch did not run. `MixPet` is a *general* macro, shared by every
+  character, so the alt had it before the run and reuse was the only possible
+  outcome — the same index even points at the same macro. The test needs a
+  character macro on the template (pool 121+) that the alt does not have; then
+  `PickupMacro` cannot find a match by name and body and creation runs. Deleting
+  an account macro is not a way to force it: it is shared, so the template
+  character loses it too.
 - **The four item slots skip, as designed.** `258138`, `241305`, `44606`, `45057`
   are `not in the bags` on the alt, and its own actions stayed in 54, 55, 57, 58.
   Those four lines will therefore reappear on every diff for this character: the
