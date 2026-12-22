@@ -2258,6 +2258,29 @@ check(Wow.talents.loadCalls[#Wow.talents.loadCalls] == 500,
 Wow.talents.loadResult = 3
 Wow.talents.changeError = nil
 
+-- A loadout whose talents already match the running config answers
+-- NoChangesNecessary and the client commits nothing, so the bars on screen are
+-- still the previous set. Capturing there would file one layout twice under two
+-- names, so the sweep says what it saw instead.
+Wow.talents.configInfo[9].identical = true
+ns.db.sync.templates["HUNTER"][1]["raid"] = nil
+Wow.talents.loadCalls = {}
+Wow.clearMessages()
+ns.HandleCommand("sync sweep")
+steps = 0
+while #Wow.timers > 0 and steps < 20 do
+    Wow.runTimers()
+    steps = steps + 1
+end
+local noChanges = Wow.output()
+check(noChanges:find("same talents as the running config", 1, true)
+    and noChanges:find("no set of its own to capture", 1, true),
+    "a loadout the client will not switch to is reported, not captured", noChanges)
+check(setOf(ns.db, "HUNTER", 1, "raid") == nil,
+    "no set is stored for a loadout the client never switched to",
+    setOf(ns.db, "HUNTER", 1, "raid"))
+Wow.talents.configInfo[9].identical = nil
+
 Wow.playerName = "Tester"
 Wow.actionBar = {}
 

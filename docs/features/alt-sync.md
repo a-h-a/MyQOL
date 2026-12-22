@@ -120,6 +120,14 @@ to store), and a set captured on a loadout that keeps its own bars is stamped as
 such, so `/mq sync apply` only puts it on an alt that runs a matching own-bars
 loadout — which is the loadout-mismatch guard doing its job.
 
+A third case is the one that decides whether any of this is needed: a loadout
+whose talents already match the running config makes the client answer
+`Enum.LoadConfigResult.NoChangesNecessary` and commit nothing, so the bars on
+screen never became that loadout's. The sweep checks the running config ID after
+each switch and reports that instead of capturing the previous set under a new
+name. A loadout saved from the live state is exactly that case, so the report is
+the honest answer to "do my loadouts hold different bars at all".
+
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
 / `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes talents and bars

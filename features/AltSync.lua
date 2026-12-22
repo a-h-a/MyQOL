@@ -2406,8 +2406,15 @@ local function LoadConfigByID(configID)
     if result == 0 then -- Enum.LoadConfigResult.Error
         return false, (changeError and tostring(changeError)) or "the client refused the switch"
     end
-    return true
+    return true, nil, result
 end
+
+-- Enum.LoadConfigResult: the client answers NoChangesNecessary when the loadout's
+-- talents already match the running config, and then it commits nothing — no
+-- talent change, and nothing to say the bars were swapped either. That is worth
+-- its own line: it is the read that tells the player their loadouts do not
+-- actually differ, rather than leaving an empty step in the report.
+local LOAD_NO_CHANGES = 1
 
 -- Why a sweep must not run at all. Switching talents is a real write to the
 -- character, so every reason to leave the client alone is a refusal up front
@@ -2542,13 +2549,26 @@ local function SweepLoadouts()
             return finish("combat started")
         end
 
-        local loaded, reason = LoadConfigByID(configID)
+        local loaded, reason, result = LoadConfigByID(configID)
         if not loaded then
             ns:Print(("  %s: %s"):format(ConfigLabel(configID), reason))
             return visit()
         end
 
         C_Timer.After(SPEC_CAPTURE_DELAY, function()
+            -- Did the client actually switch? A loadout whose talents match the
+            -- running config answers NoChangesNecessary and commits nothing, so
+            -- the bars on screen are still the previous set: capturing them here
+            -- would file one layout twice under two names.
+            local activeOk, activeID = Call(C_ClassTalents.GetActiveConfigID)
+            if activeOk and activeID ~= configID then
+                ns:Print(("  %s: %s"):format(ConfigLabel(configID),
+                    result == LOAD_NO_CHANGES
+                        and "same talents as the running config, so the client committed nothing and the bars did not change - this loadout has no set of its own to capture"
+                        or "the client did not switch to it, so there is nothing to read"))
+                return visit()
+            end
+
             local record, message = Sync:Capture("sweep")
             if not record then
                 ns:Print(("  %s: capture refused: %s"):format(ConfigLabel(configID), tostring(message)))

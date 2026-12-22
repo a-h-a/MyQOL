@@ -704,15 +704,21 @@ function Wow.install()
             return Wow.talents.lastSelectedConfigID
         end,
         -- Switching loadout, as an addon sees it: the running config changes and,
-        -- for a loadout that keeps its own bars, the bars are swapped. No events
-        -- are fired here; a test that wants the deferred capture can fire them.
+        -- for a loadout that keeps its own bars, the bars are swapped. A loadout
+        -- flagged `identical` answers NoChangesNecessary and commits nothing,
+        -- which is what the client does when its talents match the running
+        -- config. No events are fired here; a test that wants the deferred
+        -- capture can fire them.
         LoadConfig = function(configID)
             Wow.talents.loadCalls[#Wow.talents.loadCalls + 1] = configID
             if Wow.talents.loadResult == 0 then
                 return 0, Wow.talents.changeError or "the client refused the switch"
             end
-            Wow.talents.activeConfigID = configID
             local info = Wow.talents.configInfo[configID]
+            if info and info.identical then
+                return 1, nil -- Enum.LoadConfigResult.NoChangesNecessary
+            end
+            Wow.talents.activeConfigID = configID
             if info and info.bars then
                 Wow.actionBar = info.bars
             end
