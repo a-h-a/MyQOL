@@ -155,7 +155,23 @@ message the player sees:
 
 An unchanged layout does not stack revisions: the record's `capturedAt` moves,
 `previous` stays as it was. A changed layout pushes one revision into
-`previous`, which is the whole undo story for the template side.
+`previous`, which is the whole undo story for the template side. Derived fields
+are refreshed either way, so a record written before the signature existed, or
+during a logout that could not name the spec, is repaired by the next capture
+rather than staying wrong until the layout changes.
+
+### Logout is a bad moment to ask who you are
+
+Measured on the live client: during `PLAYER_LOGOUT`/`/reload` teardown,
+`GetSpecializationInfo` answers **0** while `GetActionInfo` still reports every
+slot correctly. A capture that trusted the live read filed the template under
+spec ID `0`.
+
+So the spec ID is remembered whenever it can be read (`PLAYER_ENTERING_WORLD`,
+spec change, capture) in `db.sync.specIDs[classFile][specIndex]`, and a logout
+capture falls back to it. `SpecInfo` treats any non-positive ID as "not
+available now" rather than a value. `show` prints `sig -` for a record without a
+signature instead of a bare `nil`.
 
 ## Phase 0: the probe
 

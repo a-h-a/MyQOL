@@ -1049,6 +1049,32 @@ Wow.fire("PLAYER_LOGOUT")
 check(ns.db.sync.templates["HUNTER"][1].capturedAt ~= Wow.now,
     "a non-owner's logout does not touch the template")
 
+-- Logout teardown answers 0 for the spec while the bars still read. The record
+-- must keep the ID remembered earlier in the session, not store a zero.
+Wow.playerName = "Alt"
+Wow.specInfoUnavailable = true
+Wow.fire("PLAYER_LOGOUT")
+local afterTeardown = ns.db.sync.templates["HUNTER"][1]
+check(afterTeardown.specID == 253, "a logout capture keeps the remembered spec ID",
+    afterTeardown.specID)
+Wow.specInfoUnavailable = false
+
+-- A record written before the signature existed is repaired by the next
+-- capture even when the layout itself is unchanged.
+afterTeardown.signature = nil
+afterTeardown.specID = 0
+Wow.clearMessages()
+ns.HandleCommand("sync show")
+check(Wow.output():find("sig -", 1, true),
+    "a record without a signature shows a dash, not nil", Wow.output())
+ns.HandleCommand("sync save")
+local repaired = ns.db.sync.templates["HUNTER"][1]
+check(repaired == afterTeardown, "repair does not stack a revision",
+    "a new record means the layout compared unequal")
+check(type(repaired.signature) == "string" and #repaired.signature == 8,
+    "an unchanged capture backfills the signature", repaired.signature)
+check(repaired.specID == 253, "an unchanged capture repairs a zero spec ID", repaired.specID)
+
 -- A spec change only fires the capture after the client has swapped the bars.
 Wow.playerName = "Alt"
 Wow.actionBar = { [1] = { type = "spell", id = 34914 } }

@@ -487,8 +487,12 @@ function Wow.install()
         return Wow.specIndex
     end
     -- specId comes first, then the name; reading it the other way round put an
-    -- icon fileID where the spec ID belongs.
+    -- icon fileID where the spec ID belongs. specInfoUnavailable models logout,
+    -- where the live client answers 0 for the spec while the bars still read.
     _G.GetSpecializationInfo = function()
+        if Wow.specInfoUnavailable then
+            return 0, nil
+        end
         return Wow.specID, Wow.specName, nil, 999, "DAMAGER"
     end
 

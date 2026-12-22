@@ -113,7 +113,10 @@ end
 
 -- GetSpecializationInfo(specIndex) -> specId, name, description, icon, role.
 -- The ID comes *first*; reading the fourth value yields the icon fileID, which
--- is how a trait-tree number once ended up filed as a spec ID here.
+-- is how an icon number once ended up filed as a spec ID here.
+--
+-- During logout teardown the same call answers 0, so a non-positive ID means
+-- "not available right now", never "spec zero".
 local function SpecInfo(index)
     if index == nil then
         return nil, nil
@@ -123,10 +126,10 @@ local function SpecInfo(index)
     if not ok then
         return nil, nil
     end
-    if Util.IsSecret(specID) or type(specID) ~= "number" then
+    if Util.IsSecret(specID) or type(specID) ~= "number" or specID <= 0 then
         specID = nil
     end
-    if Util.IsSecret(name) or type(name) ~= "string" then
+    if Util.IsSecret(name) or type(name) ~= "string" or name == "" then
         name = nil
     end
     return specID, name
@@ -138,7 +141,13 @@ end
 -- db.sync = {
 --   owners    = { [classFile] = charKey },            -- who owns the template
 --   templates = { [classFile] = { [specIndex] = record } },
+--   specIDs   = { [classFile] = { [specIndex] = specID } },
 -- }
+--
+-- `specIDs` exists because logout is a bad moment to ask the client which spec
+-- it is: GetSpecializationInfo answers 0 there while the bars still read fine.
+-- The ID is remembered whenever it is readable, so a logout capture can fill in
+-- what the teardown would have blanked.
 --
 -- `previous` keeps one revision of a record, because a template that captures
 -- itself on logout can silently promote an experimental layout.
@@ -153,7 +162,29 @@ local function Db()
     db.sync = db.sync or {}
     db.sync.owners = db.sync.owners or {}
     db.sync.templates = db.sync.templates or {}
+    db.sync.specIDs = db.sync.specIDs or {}
     return db.sync
+end
+
+local function RememberSpecID(classFile, specIndex, specID)
+    local db = Db()
+    if not db or not classFile or not specIndex or not specID then
+        return nil
+    end
+
+    local perClass = db.specIDs[classFile]
+    if not perClass then
+        perClass = {}
+        db.specIDs[classFile] = perClass
+    end
+    perClass[specIndex] = specID
+    return specID
+end
+
+local function CachedSpecID(classFile, specIndex)
+    local db = Db()
+    local perClass = db and db.specIDs[classFile]
+    return perClass and perClass[specIndex]
 end
 
 --------------------------------------------------------------------------
@@ -308,7 +339,7 @@ end
 -- The stored form is the import string, not a Blizzard loadout name: a
 -- character can have an active config and zero saved loadouts, and the alt
 -- that imports the template never had the loadout to begin with.
-local function CaptureTalents()
+local function CaptureTalents(specIndex, specID)
     local activeOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not activeOk or configID == nil then
         return nil
@@ -320,8 +351,6 @@ local function CaptureTalents()
         return nil
     end
 
-    local specIndex = CurrentSpec()
-    local specID = SpecInfo(specIndex)
     local versionOk, version = Call(C_Traits and C_Traits.GetLoadoutSerializationVersion)
 
     return {
@@ -407,7 +436,13 @@ function Sync:Capture(source)
         return nil, "spec changed while capturing"
     end
 
-    local specID = SpecInfo(specIndex)
+    -- Logout answers 0 for the spec, so the remembered ID covers that case and
+    -- a live read is remembered for the next logout.
+    local liveSpecID = SpecInfo(specIndex)
+    if liveSpecID then
+        RememberSpecID(classFile, specIndex, liveSpecID)
+    end
+    local specID = liveSpecID or CachedSpecID(classFile, specIndex)
 
     local record = {
         capturedAt = time(),
@@ -419,7 +454,7 @@ function Sync:Capture(source)
         bars = bars,
         filled = stats.filled,
         macros = CaptureMacros(bars),
-        talents = CaptureTalents(),
+        talents = CaptureTalents(specIndex, specID),
     }
 
     local perClass = db.templates[classFile]
@@ -432,9 +467,20 @@ function Sync:Capture(source)
     if existing and SameContent(existing, record) then
         -- Same layout: refresh the timestamp so "stale" means what it says,
         -- but keep the older revision for undo.
+        --
+        -- Derived fields are still refreshed: records written before the
+        -- signature existed, or during a logout that could not name the spec,
+        -- get repaired here instead of staying wrong until the next change.
         existing.capturedAt = record.capturedAt
         existing.capturedBy = record.capturedBy
         existing.source = record.source
+        existing.signature = record.signature
+        if record.specID then
+            existing.specID = record.specID
+        end
+        if record.talents then
+            existing.talents = record.talents
+        end
         return existing, "unchanged"
     end
 
@@ -469,6 +515,18 @@ local function CaptureIfOwner(source)
     return Sync:Capture(source)
 end
 
+-- The spec ID is readable while the world is up, and not during logout, so it
+-- is remembered whenever it can be read. Keyed by specIndex, so every spec the
+-- character has been in leaves its ID behind.
+local function RememberCurrentSpec()
+    local classFile = ClassFile()
+    local specIndex = CurrentSpec()
+    local specID = SpecInfo(specIndex)
+    if classFile and specIndex and specID then
+        RememberSpecID(classFile, specIndex, specID)
+    end
+end
+
 -- A spec change is reported before the bars are swapped, so the capture waits
 -- for the client to settle; Capture() still re-checks the spec it is writing.
 local function ScheduleSpecCapture()
@@ -477,6 +535,7 @@ local function ScheduleSpecCapture()
     end
 
     C_Timer.After(SPEC_CAPTURE_DELAY, function()
+        RememberCurrentSpec()
         CaptureIfOwner("spec-change")
     end)
 end
@@ -682,9 +741,12 @@ function Sync:Show()
     for _, specIndex in ipairs(specs) do
         local record = perClass[specIndex]
         local stale = (record.capturedAt or 0) < newest
+        -- A record written before the signature existed shows "-" rather than
+        -- a nil that reads like a bug; the next capture fills it in.
+        local signature = record.signature or "-"
         ns:Print(("  spec %s (ID %s): %d slots sig %s, %d macro(s), talents %s, captured %s%s"):format(
             Describe(specIndex), Describe(record.specID), record.filled or 0,
-            Describe(record.signature), #(record.macros or {}),
+            signature, #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
             DescribeAge(record.capturedAt),
             stale and " |cffffaa00(stale)|r" or ""))
@@ -780,6 +842,10 @@ ns:NewFeature({
             CaptureIfOwner("logout")
         end)
         ns:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED", self, ScheduleSpecCapture)
+        -- Remember the spec ID while the client can still answer for it; the
+        -- logout capture needs it and cannot ask for it then.
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, RememberCurrentSpec)
+        RememberCurrentSpec()
 
         ns:RegisterCommand("sync", "Alt sync templates (capture only)", function(rest)
             local verb = type(rest) == "string" and rest:match("^%s*(%S*)") or ""
