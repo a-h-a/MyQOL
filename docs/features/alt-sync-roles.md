@@ -120,11 +120,42 @@ this key"), and only approximates *comfort*.
 - Roles are advisory metadata. Deleting `record.slots[].role` degrades the
   feature to today's behaviour, which is a good property for a heuristic layer.
 
+## What is built now
+
+Interrupt only, recorded, not enforced:
+
+- `C_ActionBar.IsInterruptAction(slot)` — "whether the given action button
+  contains a spell that can interrupt spellcasting", per slot, from the client.
+  No table of our own, no cooldown-length guess, and Blizzard's own tutorial
+  code uses the same call. If the API is missing the slot simply gets no role.
+- Capture annotates a spell slot with `role = "interrupt"` when the client says
+  so, and the annotation travels with the template because the bars are stored
+  as they are read.
+- `/mq sync roles` lists, for every stored template, which slot holds the
+  interrupt and which spell it is — across classes, without logging into them,
+  because the role was stored at capture time.
+
+Nothing is moved. There is no `align` yet, and no assumed layout.
+
+## Why no layout yet
+
+The owner already has a consistent layout on most classes, and prefers to review
+it once enough classes are in the database rather than have one imposed from
+outside. That is the right order: `roles` turns the templates into the dataset
+the decision needs, and the decision then becomes "does this match what I
+already do, and where do I actually want the interrupt" instead of a guess.
+
+Alignment, when it comes, will be a permutation of the stored template with a
+preview, not a silent rewrite — which is also why nothing about it is built
+before the layout is known.
+
 ## Open questions
 
-1. Which slots are "easy" for the owner: a band model, or read from keybinds?
-2. Should alignment be per spec or per class? A tank spec and a healing spec of
-   the same class have different essential sets, so per spec is the default.
-3. Do we want the *interrupt* alone to start with — one guaranteed win, one
-   slot, no rotation guessing — and grow the vocabulary only if that proves
-   useful in play?
+1. The layout itself: which slot the interrupt should occupy account-wide,
+   chosen from the `roles` report once most classes are captured.
+2. Whether the vocabulary grows past `interrupt` — the Cooldown Manager
+   categories above are the source for cooldowns and essential abilities, and
+   the probe already reports what they contain.
+3. Per spec or per class: a tank and a healing spec of one class have different
+   essential sets, so per spec stays the default.
+

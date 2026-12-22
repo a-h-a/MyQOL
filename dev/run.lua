@@ -1240,6 +1240,72 @@ check(ns.db.sync.templates["HUNTER"][1] == storedBefore,
     "diff changes nothing")
 
 --------------------------------------------------------------------------
+-- Alt sync: interrupt roles
+--
+-- Cross-class alignment starts with one role and no layout: the job now is to
+-- record where each class puts its interrupt, so a layout can be chosen later
+-- from data instead of taste.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.spells = { [147362] = { name = "Counter Shot" } }
+Wow.actionBar = {
+    [1] = { type = "spell", id = 133 },
+    [12] = { type = "spell", id = 147362 },
+}
+Wow.interruptSlots = { [12] = true }
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+ns.HandleCommand("sync save")
+local hunter = ns.db.sync.templates["HUNTER"][1]
+check(hunter.bars[12].role == "interrupt", "capture marks the interrupt slot",
+    hunter.bars[12].role)
+check(hunter.bars[1].role == nil, "a non-interrupt slot carries no role", hunter.bars[1].role)
+
+-- The client answers per slot, so a slot that is not an interrupt must not be
+-- marked just because it holds a spell.
+Wow.clearMessages()
+ns.HandleCommand("sync roles")
+local roles = Wow.output()
+check(roles:find("HUNTER spec 1 (ID 253): interrupt on slot 12, Counter Shot (147362)", 1, true),
+    "roles names the slot and the spell", roles)
+check(roles:find("1 on slot 12", 1, true), "roles summarises the slots in use", roles)
+
+-- A second class, to show the review view is cross-class and does not need the
+-- other class to be logged in: the role was stored with its template.
+Wow.playerName = "Second"
+Wow.playerClass = "PRIEST"
+Wow.actionBar = { [11] = { type = "spell", id = 8092 } }
+Wow.spells[8092] = { name = "Mind Blast" }
+Wow.interruptSlots = {}
+ns.HandleCommand("sync save")
+Wow.clearMessages()
+ns.HandleCommand("sync roles")
+local crossClass = Wow.output()
+check(crossClass:find("PRIEST spec 1 (ID 253): |cffffaa00no interrupt recorded", 1, true),
+    "a template without an interrupt says so", crossClass)
+check(crossClass:find("HUNTER spec 1 (ID 253): interrupt on slot 12", 1, true),
+    "the other class is still reported", crossClass)
+check(crossClass:find("2 template(s): 1 on slot 12", 1, true),
+    "the summary counts every template and every slot in use", crossClass)
+
+-- A template recorded before roles existed gains them on the next capture even
+-- though the layout did not change. Run as the owner: an alt is refused.
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.actionBar = { [1] = { type = "spell", id = 133 }, [12] = { type = "spell", id = 147362 } }
+Wow.interruptSlots = { [12] = true }
+hunter.bars[12].role = nil
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"][1].bars[12].role == "interrupt",
+    "an unchanged capture backfills roles", ns.db.sync.templates["HUNTER"][1].bars[12].role)
+check(ns.db.sync.templates["HUNTER"][1].previous == nil,
+    "backfilling a role does not stack a revision")
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 

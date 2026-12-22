@@ -243,7 +243,7 @@ local function SweepBars()
     local slots = {}
     local stats = {
         total = synced, available = available, filled = 0, secret = 0, spells = 0,
-        known = 0, granted = 0, unknown = 0, unreadable = 0, skipped = {},
+        known = 0, granted = 0, unknown = 0, unreadable = 0, interrupts = 0, skipped = {},
     }
 
     for slot = 1, stats.total do
@@ -270,6 +270,15 @@ local function SweepBars()
                         end
                     else
                         stats.unreadable = stats.unreadable + 1
+                    end
+
+                    -- The client answers this per slot, so an interrupt needs no
+                    -- table of our own and no guess from cooldown length.
+                    local interruptOk, isInterrupt = Call(
+                        C_ActionBar and C_ActionBar.IsInterruptAction, slot)
+                    if interruptOk and isInterrupt == true and not Util.IsSecret(isInterrupt) then
+                        slots[slot].role = "interrupt"
+                        stats.interrupts = stats.interrupts + 1
                     end
                 end
             end
@@ -491,6 +500,11 @@ function Sync:Capture(source)
         existing.capturedBy = record.capturedBy
         existing.source = record.source
         existing.signature = record.signature
+        -- The bars compare equal on type and id, but the fresh read may carry
+        -- metadata the stored copy does not yet have (a slot's role). Take it,
+        -- so a template recorded before roles existed gains them on the next
+        -- capture even when the player changed nothing.
+        existing.bars = record.bars
         if record.specID then
             existing.specID = record.specID
         end
@@ -587,6 +601,18 @@ local function ProbeBars()
     -- listing it in the spellbook; an import must not treat those as missing.
     ns:Print(("  spell slots: %d known (%d granted outside the spellbook), %d rejected, %d unreadable"):format(
         stats.known, stats.granted, stats.unknown, stats.unreadable))
+
+    -- Interrupts are recognised per slot by the client, so one line suffices to
+    -- confirm the classification is readable at all.
+    local interruptSlots = {}
+    for slot, action in pairs(slots) do
+        if action.role == "interrupt" then
+            interruptSlots[#interruptSlots + 1] = slot
+        end
+    end
+    table.sort(interruptSlots)
+    ns:Print(("  interrupt: %s"):format(
+        #interruptSlots > 0 and table.concat(interruptSlots, ", ") or "none seen"))
 
     -- The knowledge check is the filter an import depends on, so a slot it
     -- rejects has to be named, with both answers, before it is trusted.
@@ -911,6 +937,72 @@ function Sync:Diff()
         place, clear, (template.filled or 0) - place))
 end
 
+-- Where every template puts its interrupt, across classes. This is the review
+-- view: alignment is deliberately not implemented until the data exists to
+-- choose a layout, so the job now is to make that data readable.
+function Sync:Roles()
+    local db = Db()
+    if not db then
+        ns:Print("saved variables are not ready")
+        return
+    end
+
+    local classFiles = {}
+    for classFile in pairs(db.templates) do
+        classFiles[#classFiles + 1] = classFile
+    end
+    table.sort(classFiles)
+
+    if #classFiles == 0 then
+        ns:Print("no templates stored yet")
+        return
+    end
+
+    local seenSlots, rows = {}, 0
+    for _, classFile in ipairs(classFiles) do
+        local perClass = db.templates[classFile]
+        local specs = {}
+        for specIndex in pairs(perClass) do
+            specs[#specs + 1] = specIndex
+        end
+        table.sort(specs)
+
+        for _, specIndex in ipairs(specs) do
+            local record = perClass[specIndex]
+            local interruptSlot, interruptAction
+            for slot, action in pairs(record.bars or {}) do
+                if action.role == "interrupt" then
+                    interruptSlot, interruptAction = slot, action
+                end
+            end
+
+            rows = rows + 1
+            if interruptSlot then
+                seenSlots[interruptSlot] = (seenSlots[interruptSlot] or 0) + 1
+                ns:Print(("  %s spec %s (ID %s): interrupt on slot %d, %s"):format(
+                    classFile, Describe(specIndex), Describe(record.specID), interruptSlot,
+                    SpellLabel(interruptAction.id)))
+            else
+                ns:Print(("  %s spec %s (ID %s): |cffffaa00no interrupt recorded|r"):format(
+                    classFile, Describe(specIndex), Describe(record.specID)))
+            end
+        end
+    end
+
+    local slots = {}
+    for slot in pairs(seenSlots) do
+        slots[#slots + 1] = slot
+    end
+    table.sort(slots)
+
+    local summary = {}
+    for _, slot in ipairs(slots) do
+        summary[#summary + 1] = ("%d on slot %d"):format(seenSlots[slot], slot)
+    end
+    ns:Print(("  %d template(s): %s"):format(
+        rows, #summary > 0 and table.concat(summary, ", ") or "no interrupts found"))
+end
+
 function Sync:Show()
     local db = Db()
     if not db then
@@ -1030,6 +1122,7 @@ local HELP = {
     "save                 - capture the active spec now",
     "show                 - what is stored for this class, and how old",
     "diff                 - what apply would change on this character",
+    "roles                - where each template puts its interrupt",
 }
 
 local function PrintHelp()
@@ -1073,6 +1166,8 @@ ns:NewFeature({
                 Sync:Show()
             elseif verb == "diff" then
                 Sync:Diff()
+            elseif verb == "roles" then
+                Sync:Roles()
             else
                 PrintHelp()
             end

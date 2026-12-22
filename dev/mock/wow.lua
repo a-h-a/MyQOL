@@ -36,6 +36,7 @@ local Wow = {
     spells = {},                 -- spellID -> { name = } for C_Spell.GetSpellInfo
     cooldowns = {},              -- cooldownID -> { spellID =, category = }
     cooldownCategories = {},     -- category value -> { cooldownID, ... }
+    interruptSlots = {},         -- slot -> true for C_ActionBar.IsInterruptAction
     baseSpells = {},             -- spellID -> base spell ID for the probe
     macroCounts = { 0, 0 },
     macros = {},
@@ -443,6 +444,10 @@ function Wow.install()
         end,
         HasAction = function(slot)
             return Wow.actionBar[slot] ~= nil
+        end,
+        -- Per slot, from the client: no table of interrupt spell IDs needed.
+        IsInterruptAction = function(slot)
+            return Wow.interruptSlots[slot] == true
         end,
         PutActionInSlot = function() end,
     }

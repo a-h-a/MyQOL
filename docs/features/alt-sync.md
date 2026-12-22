@@ -150,6 +150,7 @@ an existing one by name and body before anything is created.
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
 | `/mq sync show` | templates stored for this class: slots, signature, age, stale marker |
 | `/mq sync diff` | what apply would change on this character, slot by slot, without doing it |
+| `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 
 ## Positions are the product
 
