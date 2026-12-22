@@ -834,27 +834,29 @@ check(target.added == 1, "FillDefaults adds missing values")
 check(target.nested.old == true and target.nested.fresh == true, "FillDefaults merges nested tables")
 
 --------------------------------------------------------------------------
--- Alt sync probe
+-- Alt sync: probe
 --
--- The probe is the only part of the feature that exists so far: it has to
--- answer "are bars readable" without ever printing a value it cannot print.
+-- The probe answers what the client will reveal before anything is built on
+-- it, and it must never print a value it cannot print.
 --------------------------------------------------------------------------
 
 local ns = freshLoad()
 Wow.actionBar = {
     [1] = { type = "spell", id = 133 },
-    [13] = { type = "macro", id = 3 },
+    [13] = { type = "macro", id = 2 },
     [72] = { type = "spell", id = 999 },
 }
 Wow.knownSpells = { [999] = false }
+Wow.baseSpells = { [999] = 111 }
 Wow.macroCounts = { 2, 1 }
 Wow.macros = {
-    { name = "Fireball", body = "/cast Fireball" },
-    { name = "Food", body = "/use Hearthstone" },
+    [1] = { name = "Food", body = "/use Hearthstone" },
+    [2] = { name = "Fireball", body = "/cast Fireball" },
+    [121] = { name = "AltOnly", body = "/cast Hearthstone" },
 }
 Wow.talents = {
     canEdit = true, canChange = true, canAdd = true,
-    activeConfigID = 7, configIDs = { 7, 8 },
+    activeConfigID = 7, configIDs = {},
     importString = string.rep("A", 120), serializationVersion = 2,
 }
 Wow.fire("ADDON_LOADED", "MyQol")
@@ -867,14 +869,17 @@ local probe = table.concat(Wow.messages, "\n")
 check(probe:find("3 filled", 1, true), "the probe counts filled slots", probe)
 check(Wow.actionBarReads == 72, "the sweep covers all six pages", Wow.actionBarReads)
 check(probe:find("1 known, 1 not known", 1, true), "spell knowledge is checked", probe)
+check(probe:find("spell 999 not in the spellbook (base 111)", 1, true),
+    "a rejected slot is named with its base spell", probe)
+check(probe:find("cap 120 / 30", 1, true), "macro caps come from Constants.MacroConsts", probe)
+check(probe:find("121 (character): AltOnly", 1, true),
+    "character macros are read past the account cap", probe)
 check(probe:find("ID 253", 1, true), "the spec ID is reported, not just the index", probe)
-check(probe:find("(import would skip)", 1, true), "sample slots say what an import would skip", probe)
-check(probe:find("2 account, 1 character", 1, true), "macro counts are reported", probe)
 check(probe:find("import string 120 chars", 1, true), "the talent string is measured", probe)
 check(probe:find("verdict: bars readable", 1, true), "readable bars are called readable", probe)
 
--- A client that marks bar contents secret is the outcome the whole design
--- hinges on, and the probe must report it instead of raising.
+-- A client that marks bar contents secret is the outcome the design hinges
+-- on, and the probe must report it instead of raising.
 local ns = freshLoad()
 Wow.actionBar = { [1] = { type = "spell", id = 133 } }
 Wow.secretActionFields = true
@@ -894,7 +899,7 @@ local blocked = table.concat(Wow.messages, "\n")
 check(blocked:find("verdict: bars unreadable", 1, true),
     "secret bar values are reported as unreadable", blocked)
 check(blocked:find("unreadable (secret)", 1, true), "unreadable slots are counted", blocked)
-check(blocked:find("import string is", 1, true),
+check(blocked:find("no readable import string", 1, true),
     "a secret talent string is named, not printed", blocked)
 check(blocked:find("You can't do that right now.", 1, true),
     "the client's own refusal text is shown", blocked)
@@ -921,6 +926,119 @@ check(bare:find("GetActionInfo", 1, true) and bare:find("missing", 1, true),
 check(bare:find("verdict: bars readable but empty", 1, true),
     "a bare client still yields a verdict", bare)
 Wow.install()
+
+--------------------------------------------------------------------------
+-- Alt sync: capture
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+Wow.playerName = "Tester"
+Wow.actionBar = { [1] = { type = "spell", id = 133 }, [13] = { type = "macro", id = 2 } }
+Wow.macros = {
+    [1] = { name = "Unused", body = "/yell" },
+    [2] = { name = "Fireball", body = "/cast Fireball" },
+}
+Wow.macroCounts = { 2, 0 }
+Wow.talents = {
+    activeConfigID = 7, configIDs = {},
+    importString = string.rep("B", 105), serializationVersion = 2,
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+
+ns.HandleCommand("sync save")
+local record = ns.db.sync.templates["HUNTER"] and ns.db.sync.templates["HUNTER"][1]
+check(record ~= nil, "save stores a template for the class and spec")
+check(record and record.filled == 2, "the record counts filled slots", record and record.filled)
+check(ns.db.sync.owners["HUNTER"] == "Tester-TestRealm", "save claims an unowned class")
+check(record and #record.macros == 1 and record.macros[1].name == "Fireball",
+    "only the macros the bars reference are captured",
+    record and record.macros and #record.macros)
+check(record and record.talents and #record.talents.importString == 105,
+    "the talent import string is stored")
+check(record and record.talents.specID == 253, "the talent record names its spec",
+    record and record.talents and record.talents.specID)
+check(record and record.previous == nil, "a first capture has no previous revision")
+
+-- Capturing the same layout again must not stack revisions: the timestamp
+-- moves, the record does not.
+Wow.now = Wow.now + 60
+ns.HandleCommand("sync save")
+local same = ns.db.sync.templates["HUNTER"][1]
+check(same == record, "an unchanged capture keeps the same record")
+check(same.capturedAt == Wow.now, "an unchanged capture refreshes the timestamp", same.capturedAt)
+check(same.previous == nil, "an unchanged capture does not stack revisions")
+
+-- A changed layout keeps one revision back, which is the only undo a template
+-- that captures itself on logout can offer.
+Wow.actionBar = { [1] = { type = "spell", id = 8092 }, [2] = { type = "spell", id = 15407 } }
+ns.HandleCommand("sync save")
+local changed = ns.db.sync.templates["HUNTER"][1]
+check(changed ~= record, "a changed layout stores a new record")
+check(changed.previous and changed.previous.filled == 2, "the previous revision is kept",
+    changed.previous and changed.previous.filled)
+
+-- A secret read is not evidence that the bars are empty.
+_G.issecretvalue = function(value)
+    return value == Wow.secret
+end
+Wow.secretActionFields = true
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"][1] == changed, "a secret read keeps the stored template")
+check(Wow.output():find("came back secret", 1, true), "a secret read says why it refused")
+_G.issecretvalue = nil
+Wow.secretActionFields = false
+
+-- An alt of the same class must not take over the template by accident.
+Wow.playerName = "Alt"
+Wow.actionBar = { [1] = { type = "spell", id = 589 } }
+ns.HandleCommand("sync save")
+check(ns.db.sync.owners["HUNTER"] == "Tester-TestRealm", "an alt cannot claim the template by saving")
+check(Wow.output():find("owns the HUNTER template", 1, true), "the refusal names the owner")
+
+ns.HandleCommand("sync show")
+local shown = Wow.output()
+check(shown:find("owned by Tester-TestRealm", 1, true), "show names the owner", shown)
+check(shown:find("this character is not the template", 1, true),
+    "show says when this character is not the template", shown)
+
+-- Claiming is explicit, and it captures immediately so a failed read is
+-- visible now instead of at the next logout.
+Wow.clearMessages()
+ns.HandleCommand("sync template")
+check(ns.db.sync.owners["HUNTER"] == "Alt-TestRealm", "template takes the class over")
+check(Wow.output():find("took the HUNTER template over from Tester-TestRealm", 1, true),
+    "taking over is reported", Wow.output())
+local altRecord = ns.db.sync.templates["HUNTER"][1]
+check(altRecord and altRecord.capturedBy == "Alt-TestRealm", "claiming captures straight away",
+    altRecord and altRecord.capturedBy)
+
+-- Logout captures, but only for the character that owns the class template.
+Wow.clearMessages()
+Wow.fire("PLAYER_LOGOUT")
+local afterLogout = ns.db.sync.templates["HUNTER"][1]
+check(afterLogout.capturedAt == Wow.now, "logout refreshes the owner's template")
+
+Wow.playerName = "Stranger"
+Wow.now = Wow.now + 30
+Wow.fire("PLAYER_LOGOUT")
+check(ns.db.sync.templates["HUNTER"][1].capturedAt ~= Wow.now,
+    "a non-owner's logout does not touch the template")
+
+-- A spec change only fires the capture after the client has swapped the bars.
+Wow.playerName = "Alt"
+Wow.actionBar = { [1] = { type = "spell", id = 34914 } }
+Wow.clearMessages()
+Wow.fire("PLAYER_SPECIALIZATION_CHANGED", "player")
+check(#Wow.timers == 1, "a spec change defers the capture", #Wow.timers)
+Wow.runTimers()
+local afterSpec = ns.db.sync.templates["HUNTER"][1]
+check(afterSpec.bars[1] and afterSpec.bars[1].id == 34914,
+    "the deferred capture reads the new spec's bars",
+    afterSpec.bars[1] and afterSpec.bars[1].id)
+
+ns.HandleCommand("sync show")
+check(Wow.output():find("spec 1", 1, true), "show lists the stored specs", Wow.output())
 
 --------------------------------------------------------------------------
 -- Report

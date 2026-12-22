@@ -32,6 +32,7 @@ local Wow = {
     secretActionFields = false,  -- answer with a secret value instead of the id
     secret = {},                 -- sentinel issecretvalue recognizes when installed
     knownSpells = {},            -- spellID -> false means "not in the spellbook"
+    baseSpells = {},             -- spellID -> base spell ID for the probe
     macroCounts = { 0, 0 },
     macros = {},
     inCombat = false,
@@ -437,6 +438,17 @@ function Wow.install()
         IsSpellKnownOrInSpellBook = function(spellID)
             return Wow.knownSpells[spellID] ~= false, spellID
         end,
+        FindBaseSpellByID = function(spellID)
+            return Wow.baseSpells[spellID] or spellID
+        end,
+    }
+
+    -- Macro caps moved out of the globals in 12.x; the UI reads them here.
+    _G.Constants = {
+        MacroConsts = {
+            MAX_ACCOUNT_MACROS = 120,
+            MAX_CHARACTER_MACROS = 30,
+        },
     }
 
     _G.MAX_ACCOUNT_MACROS = 120

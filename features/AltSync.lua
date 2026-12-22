@@ -1,17 +1,26 @@
 -- features/AltSync.lua - per-class action bar, macro and talent templates.
 --
--- Phase 0 is the probe. 12.x hands addon code secret values for some client
--- state (profession skill lines among them), so whether bar contents can be
--- read at all is the one question this feature cannot be designed around: if
--- GetActionInfo answers with secrets, capture is impossible and the bar half
--- has to be rebuilt on a different source. The probe therefore only reads and
--- reports; it changes nothing, which keeps it safe to run on any character.
+-- Phase 1 is capture. A character designated as the template for its class
+-- records the active spec's bars, the macros those bars reference and the
+-- talent import string. Capture runs on logout and on spec change, and never
+-- writes to a bar: apply is phase 2.
+--
+-- Two client facts shape the code. Bars are per specialization and only the
+-- active spec is readable, so a template is stored per class *and* spec.
+-- Macro caps moved to Constants.MacroConsts and bars reference macros by
+-- index (account 1..120, character 121+), so a template carries only the
+-- macros its own bars use and an import can remap them.
 
 local addonName, ns = ...
 
 local Util = ns.Util
 
 local FEATURE = "alt-sync"
+
+-- A spec change fires before the client has swapped the bars, so the capture
+-- is deferred; capturing immediately would file the old spec's bars under the
+-- new spec's key.
+local SPEC_CAPTURE_DELAY = 2
 
 local Sync = {}
 ns.AltSync = Sync
@@ -20,8 +29,8 @@ ns.AltSync = Sync
 -- Reading defensively
 --------------------------------------------------------------------------
 
--- A client that refuses an argument (secret value in a secret slot, or a slot
--- past the last one) raises instead of returning nil, so every read is wrapped.
+-- A client that refuses an argument raises instead of returning nil, so every
+-- read is wrapped.
 local function Call(fn, ...)
     if type(fn) ~= "function" then
         return false
@@ -54,13 +63,84 @@ local function Report(name, present)
     return present and name or (name .. " |cffff5555missing|r")
 end
 
+local function DescribeAge(stamp)
+    if type(stamp) ~= "number" then
+        return "never"
+    end
+
+    local seconds = time() - stamp
+    if seconds < 60 then
+        return "just now"
+    end
+    if seconds < 3600 then
+        return ("%dm ago"):format(math.floor(seconds / 60))
+    end
+    return ("%dh ago"):format(math.floor(seconds / 3600))
+end
+
+--------------------------------------------------------------------------
+-- Identity
+--------------------------------------------------------------------------
+
+local function ClassFile()
+    local ok, _, classFile = Call(UnitClass, "player")
+    if not ok or Util.IsSecret(classFile) or type(classFile) ~= "string" then
+        return nil
+    end
+    return classFile
+end
+
+local function CharKey()
+    local ok, name = Call(UnitName, "player")
+    if not ok or Util.IsSecret(name) or type(name) ~= "string" then
+        return nil
+    end
+
+    local realmOk, realm = Call(GetRealmName)
+    if not realmOk or Util.IsSecret(realm) or type(realm) ~= "string" or realm == "" then
+        return name
+    end
+    return name .. "-" .. realm
+end
+
+local function CurrentSpec()
+    local ok, index = Call(GetSpecialization)
+    if not ok or Util.IsSecret(index) then
+        return nil
+    end
+    return index
+end
+
+--------------------------------------------------------------------------
+-- Saved data
+--
+-- db.sync = {
+--   owners    = { [classFile] = charKey },            -- who owns the template
+--   templates = { [classFile] = { [specIndex] = record } },
+-- }
+--
+-- `previous` keeps one revision of a record, because a template that captures
+-- itself on logout can silently promote an experimental layout.
+--------------------------------------------------------------------------
+
+local function Db()
+    local db = ns.db
+    if not db then
+        return nil
+    end
+
+    db.sync = db.sync or {}
+    db.sync.owners = db.sync.owners or {}
+    db.sync.templates = db.sync.templates or {}
+    return db.sync
+end
+
 --------------------------------------------------------------------------
 -- Action bars
 --------------------------------------------------------------------------
 
--- The page model the client ships: 6 pages of 12 buttons, page N owning slots
--- N*12-11 to N*12. Read from the globals so a future client that widens the
--- bar reports its own numbers instead of being measured against ours.
+-- 6 pages of 12 buttons, page N owning slots N*12-11 .. N*12. Read from the
+-- globals so a client that widens the bar is measured by its own numbers.
 local function BarDimensions()
     return tonumber(NUM_ACTIONBAR_PAGES) or 6, tonumber(NUM_ACTIONBAR_BUTTONS) or 12
 end
@@ -77,49 +157,273 @@ local function IsKnownSpell(spellID)
     return known and true or false
 end
 
--- Sweeps every slot of every page. Returns counts plus a few sample lines so a
--- readable bar and an empty bar can be told apart from the output.
+-- Returns the slots that hold an action, plus counts. A secret slot is
+-- reported instead of stored: a partial template is worse than none.
 local function SweepBars()
     local pages, perPage = BarDimensions()
-    local stats = { slots = pages * perPage, filled = 0, secret = 0, spells = 0, known = 0, unknown = 0 }
-    local samples = {}
+    local slots = {}
+    local stats = {
+        total = pages * perPage, filled = 0, secret = 0,
+        spells = 0, known = 0, unknown = 0, skipped = {},
+    }
 
-    for slot = 1, stats.slots do
+    for slot = 1, stats.total do
         local ok, actionType, id, subType = Call(GetActionInfo, slot)
         if ok and actionType ~= nil then
-            stats.filled = stats.filled + 1
-
-            local known
             if Util.IsSecret(actionType) or Util.IsSecret(id) or Util.IsSecret(subType) then
                 stats.secret = stats.secret + 1
-            elseif actionType == "spell" then
-                stats.spells = stats.spells + 1
-                known = IsKnownSpell(id)
-                if known == true then
-                    stats.known = stats.known + 1
-                elseif known == false then
-                    -- What an import would skip: level, talent, racial, off-spec.
-                    stats.unknown = stats.unknown + 1
-                end
-            end
+            else
+                slots[slot] = { type = actionType, id = id, subType = subType }
+                stats.filled = stats.filled + 1
 
-            if #samples < 8 then
-                local detail = Describe(actionType) .. " " .. Describe(id)
-                if subType ~= nil then
-                    detail = detail .. " " .. Describe(subType)
+                if actionType == "spell" then
+                    stats.spells = stats.spells + 1
+                    local known = IsKnownSpell(id)
+                    if known == true then
+                        stats.known = stats.known + 1
+                    elseif known == false then
+                        stats.unknown = stats.unknown + 1
+                        if #stats.skipped < 8 then
+                            stats.skipped[#stats.skipped + 1] = { slot = slot, id = id }
+                        end
+                    end
                 end
-                if known == true then
-                    detail = detail .. " (known)"
-                elseif known == false then
-                    detail = detail .. " (import would skip)"
-                end
-                samples[#samples + 1] = ("    slot %2d: %s"):format(slot, detail)
             end
         end
     end
 
-    return stats, samples
+    return slots, stats
 end
+
+--------------------------------------------------------------------------
+-- Macros
+--------------------------------------------------------------------------
+
+-- name, texture, body. The client adds no "is character" flag, so the index
+-- itself says which pool it belongs to.
+local function ReadMacro(index)
+    local ok, name, icon, body = Call(GetMacroInfo, index)
+    if not ok or name == nil then
+        return nil
+    end
+    if Util.IsSecret(name) or Util.IsSecret(icon) or Util.IsSecret(body) then
+        return nil
+    end
+
+    return { index = index, name = name, icon = icon, body = body or "" }
+end
+
+-- Only macros the template's own bars reference. Copying every macro on the
+-- character would drag unrelated account macros onto every alt of the class.
+local function CaptureMacros(bars)
+    local macros, seen = {}, {}
+
+    for _, action in pairs(bars) do
+        if action.type == "macro" and type(action.id) == "number" and not seen[action.id] then
+            seen[action.id] = true
+            local macro = ReadMacro(action.id)
+            if macro then
+                macros[#macros + 1] = macro
+            end
+        end
+    end
+
+    table.sort(macros, function(a, b)
+        return a.index < b.index
+    end)
+    return macros
+end
+
+local function MacroCaps()
+    local constants = type(Constants) == "table" and Constants.MacroConsts
+    local account = (type(constants) == "table" and constants.MAX_ACCOUNT_MACROS) or MAX_ACCOUNT_MACROS
+    local character = (type(constants) == "table" and constants.MAX_CHARACTER_MACROS) or MAX_CHARACTER_MACROS
+    return account, character
+end
+
+--------------------------------------------------------------------------
+-- Talents
+--------------------------------------------------------------------------
+
+-- The stored form is the import string, not a Blizzard loadout name: a
+-- character can have an active config and zero saved loadouts, and the alt
+-- that imports the template never had the loadout to begin with.
+local function CaptureTalents()
+    local activeOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
+    if not activeOk or configID == nil then
+        return nil
+    end
+
+    local stringOk, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
+    if not stringOk or type(importString) ~= "string" or importString == ""
+        or Util.IsSecret(importString) then
+        return nil
+    end
+
+    local specOk, specIndex = Call(GetSpecialization)
+    local specInfoOk, _, _, _, specID = Call(GetSpecializationInfo, specOk and specIndex or 0)
+    local versionOk, version = Call(C_Traits and C_Traits.GetLoadoutSerializationVersion)
+
+    return {
+        importString = importString,
+        serializationVersion = versionOk and version or nil,
+        configID = configID,
+        specID = specInfoOk and specID or nil,
+        specIndex = specOk and specIndex or nil,
+    }
+end
+
+--------------------------------------------------------------------------
+-- Capture
+--------------------------------------------------------------------------
+
+local function BarsEqual(left, right)
+    for slot, action in pairs(left or {}) do
+        local other = right and right[slot]
+        if not other or other.type ~= action.type or other.id ~= action.id then
+            return false
+        end
+    end
+    for slot in pairs(right or {}) do
+        if not (left and left[slot]) then
+            return false
+        end
+    end
+    return true
+end
+
+local function MacrosEqual(left, right)
+    if #(left or {}) ~= #(right or {}) then
+        return false
+    end
+    for index, macro in ipairs(left or {}) do
+        local other = right[index]
+        if not other or other.name ~= macro.name or other.body ~= macro.body then
+            return false
+        end
+    end
+    return true
+end
+
+local function SameContent(left, right)
+    if not BarsEqual(left.bars, right.bars) or not MacrosEqual(left.macros, right.macros) then
+        return false
+    end
+    local leftString = left.talents and left.talents.importString
+    local rightString = right.talents and right.talents.importString
+    return leftString == rightString
+end
+
+-- Records the active spec. Returns the stored record plus "stored"/"unchanged",
+-- or nil plus the reason it refused.
+function Sync:Capture(source)
+    local db = Db()
+    if not db then
+        return nil, "saved variables are not ready"
+    end
+
+    if InCombatLockdown and InCombatLockdown() then
+        return nil, "cannot read bars in combat"
+    end
+
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    local specIndex = CurrentSpec()
+    if not classFile or not charKey or not specIndex then
+        return nil, "cannot identify this character"
+    end
+
+    local bars, stats = SweepBars()
+    if stats.secret > 0 then
+        return nil, ("%d slot(s) came back secret"):format(stats.secret)
+    end
+    if stats.filled == 0 then
+        return nil, "no bar slots read"
+    end
+
+    -- The spec can change while the sweep runs; a record filed under the wrong
+    -- spec would be applied to bars it never described.
+    if CurrentSpec() ~= specIndex then
+        return nil, "spec changed while capturing"
+    end
+
+    local record = {
+        capturedAt = time(),
+        capturedBy = charKey,
+        source = source or "manual",
+        specIndex = specIndex,
+        bars = bars,
+        filled = stats.filled,
+        macros = CaptureMacros(bars),
+        talents = CaptureTalents(),
+    }
+
+    local perClass = db.templates[classFile]
+    if not perClass then
+        perClass = {}
+        db.templates[classFile] = perClass
+    end
+
+    local existing = perClass[specIndex]
+    if existing and SameContent(existing, record) then
+        -- Same layout: refresh the timestamp so "stale" means what it says,
+        -- but keep the older revision for undo.
+        existing.capturedAt = record.capturedAt
+        existing.capturedBy = record.capturedBy
+        existing.source = record.source
+        return existing, "unchanged"
+    end
+
+    if existing then
+        record.previous = {
+            capturedAt = existing.capturedAt,
+            capturedBy = existing.capturedBy,
+            source = existing.source,
+            bars = existing.bars,
+            filled = existing.filled,
+            macros = existing.macros,
+            talents = existing.talents,
+        }
+        record.previous.previous = nil
+    end
+
+    record.specID = record.talents and record.talents.specID or existing and existing.specID
+    perClass[specIndex] = record
+    return record, "stored"
+end
+
+local function IsOwner(classFile)
+    local db = Db()
+    return db ~= nil and db.owners[classFile] == CharKey()
+end
+
+local function CaptureIfOwner(source)
+    local classFile = ClassFile()
+    if not classFile or not IsOwner(classFile) then
+        return nil
+    end
+    return Sync:Capture(source)
+end
+
+-- A spec change is reported before the bars are swapped, so the capture waits
+-- for the client to settle; Capture() still re-checks the spec it is writing.
+local function ScheduleSpecCapture()
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
+        return
+    end
+
+    C_Timer.After(SPEC_CAPTURE_DELAY, function()
+        CaptureIfOwner("spec-change")
+    end)
+end
+
+--------------------------------------------------------------------------
+-- Probe (phase 0)
+--
+-- Read-only report of what the client will reveal. Kept because the answers it
+-- gives (secret values, spec/loadout availability, macro index base) are what
+-- every later decision rests on, and they can change with a client patch.
+--------------------------------------------------------------------------
 
 local function ProbeBars()
     local pages, perPage = BarDimensions()
@@ -135,13 +439,30 @@ local function ProbeBars()
         Report("C_Item.PickupItem", Exists(C_Item, "PickupItem")),
     }, ", "))
 
-    local stats, samples = SweepBars()
+    local slots, stats = SweepBars()
     ns:Print(("  slots: %d filled, %d unreadable (secret)"):format(stats.filled, stats.secret))
     ns:Print(("  spell slots: %d known, %d not known, %d unknown-secret"):format(
         stats.known, stats.unknown, stats.spells - stats.known - stats.unknown))
 
-    for _, line in ipairs(samples) do
-        ns:Print(line)
+    -- The spellbook check is the filter an import depends on, so a slot it
+    -- rejects has to be named before it is trusted to skip anything.
+    for _, skipped in ipairs(stats.skipped) do
+        local baseOk, baseID = Call(C_SpellBook and C_SpellBook.FindBaseSpellByID, skipped.id)
+        ns:Print(("    slot %2d: spell %s not in the spellbook (base %s)"):format(
+            skipped.slot, Describe(skipped.id), baseOk and Describe(baseID) or "?"))
+    end
+
+    local shown = 0
+    for slot = 1, stats.total do
+        local action = slots[slot]
+        if action and shown < 6 then
+            shown = shown + 1
+            local detail = Describe(action.type) .. " " .. Describe(action.id)
+            if action.subType ~= nil then
+                detail = detail .. " " .. Describe(action.subType)
+            end
+            ns:Print(("    slot %2d: %s"):format(slot, detail))
+        end
     end
 
     if stats.secret > 0 then
@@ -152,10 +473,6 @@ local function ProbeBars()
     return "bars readable"
 end
 
---------------------------------------------------------------------------
--- Macros
---------------------------------------------------------------------------
-
 local function ProbeMacros()
     local ok, account, character = Call(GetNumMacros)
     if not ok then
@@ -163,28 +480,33 @@ local function ProbeMacros()
         return
     end
 
+    local accountCap, characterCap = MacroCaps()
     ns:Print(("  macros: %s account, %s character (cap %s / %s)"):format(
-        Describe(account), Describe(character),
-        Describe(MAX_ACCOUNT_MACROS), Describe(MAX_CHARACTER_MACROS)))
+        Describe(account), Describe(character), Describe(accountCap), Describe(characterCap)))
 
-    -- Bars reference macros by index, so the body has to be readable for the
-    -- import side to rebuild them; the first three are enough to tell.
     local count = math.min(tonumber(account) or 0, 3)
     for index = 1, count do
-        local infoOk, name, _, body = Call(GetMacroInfo, index)
-        if not infoOk then
+        local macro = ReadMacro(index)
+        if not macro then
             ns:Print(("    %d: unreadable"):format(index))
-        elseif Util.IsSecret(body) then
-            ns:Print(("    %d: %s body is secret"):format(index, Describe(name)))
         else
-            ns:Print(("    %d: %s body %d chars"):format(index, Describe(name), #(body or "")))
+            ns:Print(("    %d: %s body %d chars"):format(index, macro.name, #macro.body))
+        end
+    end
+
+    -- Character macros live past the account cap; the first index is what an
+    -- import has to write to, so it is worth confirming on the live client.
+    if tonumber(character) and tonumber(character) > 0 then
+        local base = tonumber(accountCap) or 120
+        for index = base + 1, base + 2 do
+            local macro = ReadMacro(index)
+            if macro then
+                ns:Print(("    %d (character): %s body %d chars"):format(
+                    index, macro.name, #macro.body))
+            end
         end
     end
 end
-
---------------------------------------------------------------------------
--- Talents
---------------------------------------------------------------------------
 
 local function ProbeTalents()
     if type(C_ClassTalents) ~= "table" then
@@ -201,67 +523,43 @@ local function ProbeTalents()
         changeOk and Describe(canChange) or "unavailable",
         changeOk and Describe(canAdd) or "unavailable", Describe(changeError)))
 
-    local specOk, specIndex = Call(GetSpecialization)
-    -- GetSpecializationInfo: name, icon, treeID, specID
-    local specIDOk, _, _, _, specID = Call(GetSpecializationInfo, specOk and specIndex or 0)
+    local specIndex = CurrentSpec()
+    local specInfoOk, _, _, _, specID = Call(GetSpecializationInfo, specIndex or 0)
 
     local activeOk, activeConfigID = Call(C_ClassTalents.GetActiveConfigID)
-    local listOk, configIDs = Call(C_ClassTalents.GetConfigIDsBySpecID, specIDOk and specID or nil)
+    local listOk, configIDs = Call(C_ClassTalents.GetConfigIDsBySpecID, specInfoOk and specID or nil)
     ns:Print(("  talents: spec %s (ID %s), active config %s, %s saved"):format(
-        Describe(specOk and specIndex or nil), Describe(specIDOk and specID or nil),
+        Describe(specIndex), Describe(specInfoOk and specID or nil),
         activeOk and Describe(activeConfigID) or "unknown",
         Describe(listOk and configIDs and #configIDs or nil)))
 
-    -- The stored template is an import string, so it has to come out of the
-    -- client as plain text.
-    if Exists(C_Traits, "GenerateImportString") and activeConfigID ~= nil then
-        local stringOk, importString = Call(C_Traits.GenerateImportString, activeConfigID)
-        if not stringOk then
-            ns:Print("  talents: GenerateImportString failed")
-        elseif Util.IsSecret(importString) then
-            ns:Print("  talents: import string is |cffff5555secret|r")
-        elseif type(importString) == "string" then
-            ns:Print(("  talents: import string %d chars"):format(#importString))
-        end
+    local talents = CaptureTalents()
+    if talents then
+        ns:Print(("  talents: import string %d chars"):format(#talents.importString))
+    else
+        ns:Print("  talents: no readable import string")
     end
 
     local versionOk, version = Call(C_Traits and C_Traits.GetLoadoutSerializationVersion)
     ns:Print(("  talents: decoder ExportUtil=%s ImportDataStreamMixin=%s serialization=%s"):format(
         type(ExportUtil), type(ImportDataStreamMixin), versionOk and Describe(version) or "unknown"))
-    local loadedOk, loaded = Call(C_AddOns and C_AddOns.IsAddOnLoaded, "Blizzard_PlayerSpells")
     ns:Print(("  talents: Blizzard_PlayerSpells loaded=%s"):format(
-        loadedOk and Describe(loaded) or "unknown"))
-end
-
---------------------------------------------------------------------------
--- Probe
---------------------------------------------------------------------------
-
-local function CurrentSpecName()
-    local ok, index = Call(GetSpecialization)
-    if not ok or index == nil then
-        return "unknown spec"
-    end
-
-    local infoOk, name = Call(GetSpecializationInfo, index)
-    if not infoOk or Util.IsSecret(name) or type(name) ~= "string" then
-        return "spec " .. Describe(index)
-    end
-    return name
+        Describe(select(2, Call(C_AddOns and C_AddOns.IsAddOnLoaded, "Blizzard_PlayerSpells")))))
 end
 
 function Sync:Probe()
-    local _, classFile = UnitClass("player")
-    local name = UnitName("player") or "unknown"
+    local name = CharKey() or "unknown"
+    local specIndex = CurrentSpec()
+    local specOk, specName = Call(GetSpecializationInfo, specIndex or 0)
 
     ns:Print(("alt sync probe (%s %s, level %s, %s)"):format(
-        Describe(name), Describe(classFile), Describe(UnitLevel("player")), CurrentSpecName()))
+        Describe(name), Describe(ClassFile()), Describe(UnitLevel("player")),
+        specOk and Describe(specName) or "unknown spec"))
 
-    -- Every writer below is gated on these, so they belong in the report.
     ns:Print(("  state: combat=%s vehicle=%s cursor=%s"):format(
         Describe(InCombatLockdown and InCombatLockdown() or false),
         Describe(UnitHasVehicleUI and UnitHasVehicleUI("player") or false),
-        Describe(C_Cursor and C_Cursor.GetCursorItem and select(2, Call(C_Cursor.GetCursorItem)) ~= nil or false)))
+        Describe(select(2, Call(C_Cursor and C_Cursor.GetCursorItem)) ~= nil)))
 
     local verdict = ProbeBars()
     ProbeMacros()
@@ -271,11 +569,124 @@ function Sync:Probe()
 end
 
 --------------------------------------------------------------------------
--- Feature registration
+-- Commands
 --------------------------------------------------------------------------
+
+function Sync:Show()
+    local db = Db()
+    if not db then
+        ns:Print("saved variables are not ready")
+        return
+    end
+
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    if not classFile then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local owner = db.owners[classFile]
+    ns:Print(("alt sync: %s template, owned by %s"):format(
+        Describe(classFile), owner and Describe(owner) or "|cffff5555nobody|r"))
+    if owner and charKey and owner ~= charKey then
+        ns:Print("  this character is not the template; /mq sync template here to take over")
+    end
+
+    local perClass = db.templates[classFile]
+    if not perClass or next(perClass) == nil then
+        ns:Print("  nothing captured for this class yet")
+        return
+    end
+
+    local newest = 0
+    for _, record in pairs(perClass) do
+        newest = math.max(newest, record.capturedAt or 0)
+    end
+
+    local specs = {}
+    for specIndex in pairs(perClass) do
+        specs[#specs + 1] = specIndex
+    end
+    table.sort(specs)
+
+    for _, specIndex in ipairs(specs) do
+        local record = perClass[specIndex]
+        local stale = (record.capturedAt or 0) < newest
+        ns:Print(("  spec %s (ID %s): %d slots, %d macro(s), talents %s, captured %s%s"):format(
+            Describe(specIndex), Describe(record.specID), record.filled or 0,
+            #(record.macros or {}),
+            record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
+            DescribeAge(record.capturedAt),
+            stale and " |cffffaa00(stale)|r" or ""))
+    end
+end
+
+local function Save()
+    local db = Db()
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    if not db or not classFile or not charKey then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    -- An alt must not silently take over a template it did not own; claiming
+    -- is a separate command so it is always deliberate.
+    local owner = db.owners[classFile]
+    if owner and owner ~= charKey then
+        ns:Print(("%s owns the %s template; /mq sync template here to take it over"):format(
+            owner, classFile))
+        return
+    end
+    db.owners[classFile] = charKey
+
+    local record, message = Sync:Capture("manual")
+    if not record then
+        ns:Print("capture failed: " .. tostring(message))
+        return
+    end
+
+    ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s"):format(
+        Describe(record.specIndex), message, record.filled or 0, #(record.macros or {}),
+        record.talents and ("%d chars"):format(#record.talents.importString) or "none"))
+end
+
+local function Claim()
+    local db = Db()
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    if not db or not classFile or not charKey then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local previous = db.owners[classFile]
+    db.owners[classFile] = charKey
+    if previous == charKey then
+        ns:Print(("already the %s template"):format(classFile))
+    elseif previous then
+        ns:Print(("took the %s template over from %s"):format(classFile, previous))
+    else
+        ns:Print(("this character now owns the %s template"):format(classFile))
+    end
+
+    -- Capture now so the template exists before the first logout, and so a
+    -- failed read is visible instead of being discovered next session.
+    local record, message = Sync:Capture("manual")
+    if record then
+        ns:Print(("captured spec %s: %s, %d slots"):format(
+            Describe(record.specIndex), message, record.filled or 0))
+    else
+        ns:Print("capture failed: " .. tostring(message))
+    end
+end
 
 local HELP = {
     "probe                - report whether bars, macros and talents are readable",
+    "template             - make this character the template for its class",
+    "save                 - capture the active spec now",
+    "show                 - what is stored for this class, and how old",
 }
 
 local function PrintHelp()
@@ -283,23 +694,36 @@ local function PrintHelp()
     for _, line in ipairs(HELP) do
         ns:Print("  " .. line)
     end
-    ns:Print("  capture and apply land once the probe has been run in-game")
+    ns:Print("  apply lands once capture has been checked in-game")
 end
 
 ns:NewFeature({
     name = FEATURE,
     title = "Alt sync",
-    description = "Per-class bar, macro and talent templates (phase 0: probe only)",
-    -- On by default so the probe can be run on the character that needs it
-    -- without first finding the feature name.
+    description = "Per-class bar, macro and talent templates (capture only)",
+    -- On by default so the probe and capture work without first finding the
+    -- feature name.
     defaultEnabled = true,
     OnEnable = function(self)
-        ns:RegisterCommand("sync", "Alt sync templates (phase 0: probe only)", function(rest)
+        -- Logout is the capture point the owner asked for: no prompt, no
+        -- extra step, and it sees the bars as they were actually used.
+        ns:RegisterEvent("PLAYER_LOGOUT", self, function()
+            CaptureIfOwner("logout")
+        end)
+        ns:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED", self, ScheduleSpecCapture)
+
+        ns:RegisterCommand("sync", "Alt sync templates (capture only)", function(rest)
             local verb = type(rest) == "string" and rest:match("^%s*(%S*)") or ""
             verb = (verb or ""):lower()
 
             if verb == "probe" then
                 Sync:Probe()
+            elseif verb == "save" then
+                Save()
+            elseif verb == "template" then
+                Claim()
+            elseif verb == "show" then
+                Sync:Show()
             else
                 PrintHelp()
             end

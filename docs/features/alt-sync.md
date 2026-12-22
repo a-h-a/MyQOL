@@ -76,6 +76,11 @@ fail it are skipped and counted, never silently dropped.
 account, 121+ character), so an import builds an index map and rewrites slots
 through it. `DeleteMacro` is only ever called on a macro the addon created.
 
+**A template carries only the macros its own bars use.** Copying every macro on
+the character would push unrelated account macros (boss buttons, travel
+scripts) onto every alt of the class. On apply, a template macro is matched to
+an existing one by name and body before anything is created.
+
 ## What the client gives us (verified in `wow-ui-source`, 12.1.7)
 
 - `GetActionInfo(slot)` → `type, id, subType`; `C_ActionBar.GetSpell(slot)`,
@@ -95,6 +100,11 @@ through it. `DeleteMacro` is only ever called on a macro the addon created.
 - The import string names its own spec and the client refuses a string whose
   spec is not the current one — so a spec template only applies while the
   character is in that spec.
+- Macro caps are **not** globals any more: `MAX_ACCOUNT_MACROS` and
+  `MAX_CHARACTER_MACROS` read `nil` in 12.1.7. The values live in
+  `Constants.MacroConsts` (120 and 30), and character macros start at index
+  `120 + 1` (`Blizzard_MacroUI/Blizzard_MacroUI.lua` sets `macroBase` to the
+  account cap and indexes from there).
 
 ## The talent decoder
 
@@ -114,6 +124,31 @@ through it. `DeleteMacro` is only ever called on a macro the addon created.
    `C_Traits.GetLoadoutSerializationVersion()` changes — which we check anyway
    and refuse on mismatch.
 
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/mq sync probe` | read-only report, described below |
+| `/mq sync template` | make this character the template for its class, and capture immediately |
+| `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
+| `/mq sync show` | templates stored for this class, with age and a stale marker |
+
+## Capture rules
+
+Capture refuses rather than storing something wrong, and every refusal is a
+message the player sees:
+
+- in combat (bars can come back secret, and the sweep is not atomic);
+- if **any** slot is secret — a partial template is worse than none;
+- if no slot is filled, or the character cannot be identified;
+- if the spec changes between the start and end of the sweep;
+- if another character owns the class template (`save` refuses; `template`
+  takes over on purpose).
+
+An unchanged layout does not stack revisions: the record's `capturedAt` moves,
+`previous` stays as it was. A changed layout pushes one revision into
+`previous`, which is the whole undo story for the template side.
+
 ## Phase 0: the probe
 
 `/mq sync probe` reports, read-only:
@@ -129,12 +164,33 @@ through it. `DeleteMacro` is only ever called on a macro the addon created.
 
 ## In-game checklist
 
-Probe (run once on a character with a full bar, then once in combat):
+### Probe, verified on a live client (2026-12-10)
 
-1. `/mq sync probe` out of combat → `verdict: bars readable`, sane slot count.
-2. Enter combat, `/mq sync probe` → the report still prints (values may be
-   secret; nothing should raise).
-3. Open the talent UI, change a talent, `/mq sync probe` → the import string
-   length changes.
+Priest, level 90, spec 3 (shadow `136207`), 34 account + 16 character macros:
 
-Capture and apply, once built: seconds of testing are listed with that phase.
+- `verdict: bars readable` — 55 filled slots, **0 secret**, 35 spell slots of
+  which 31 were known. The bar half is real; capture is possible as designed.
+- `active config 25754, 0 saved` — an active talent config with **no** saved
+  loadouts, which is exactly the case the import-string storage exists for.
+  A loadout-name design would have found nothing to save here.
+- import string 105 chars, serialization version 2, `ExportUtil` and
+  `ImportDataStreamMixin` present, `Blizzard_PlayerSpells` **not** loaded, so
+  the decoder can be built without loading the talent UI.
+- `MAX_ACCOUNT_MACROS` / `MAX_CHARACTER_MACROS` print `nil` as globals — see
+  the constants note above.
+- 4 spell slots fail `IsSpellKnownOrInSpellBook`. That filter decides what an
+  import skips, so the probe now names those slots and their base spell; no
+  import should be trusted until those four are explained.
+
+### Still to check in-game
+
+Capture:
+
+1. `/mq sync template` on the character you want as the template → it reports
+   `captured spec N: stored, NN slots, N macro(s)`.
+2. `/mq sync show` → one line per spec, `talents NNN chars`, age `just now`.
+3. Rearrange one bar, `/reload`, then `/mq sync show` → the timestamp moved and
+   the slot count changed.
+4. `/mq sync save` from an alt of the same class → refused, naming the owner.
+
+Apply: not built yet.
