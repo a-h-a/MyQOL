@@ -33,6 +33,15 @@ action bars are per specialization in 12.x, and a talent loadout names its own
 spec. "Per class" is the user-facing promise; per class **and** spec is the
 storage layout.
 
+**Only the first three bars are synced** (slots 1–36: main bar, the two beside
+it). Bars 4–6 are where character-specific things live — consumables and flasks
+that depend on level and stock, hearthstones, profession tools, quest items.
+Copying those to an alt is wrong by design, not merely incomplete, so capture
+never reads them, `filled` never counts them, and the signature ignores them
+(rearranging a flask must not look like a template change). `SYNCED_BARS` in
+`features/AltSync.lua` is the single place to widen this, and each bar past the
+third would need a reason other than "it happened to be filled".
+
 ## Decisions
 
 **Which character is the template.** Explicit, stored in
@@ -193,8 +202,10 @@ signature instead of a bare `nil`.
 Priest template character, level 90, spec 3 (Shadow, spec ID `258`), 34 account
 + 16 character macros:
 
-- `verdict: bars readable` — 55 filled slots, **0 secret**, 35 spell slots.
-  The bar half is real; capture is possible as designed.
+- `verdict: bars readable` — 55 filled slots across all six bars, **0 secret**,
+  35 spell slots. The bar half is real; capture is possible as designed. Only
+  the first three bars are templated, so that 55 includes consumables and tools
+  that will never be copied.
 - import string 105 chars, serialization version 2, `ExportUtil` and
   `ImportDataStreamMixin` present, `Blizzard_PlayerSpells` **not** loaded, so
   the decoder can be built without loading the talent UI.

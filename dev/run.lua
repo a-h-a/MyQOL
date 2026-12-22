@@ -844,7 +844,10 @@ local ns = freshLoad()
 Wow.actionBar = {
     [1] = { type = "spell", id = 133 },
     [13] = { type = "macro", id = 2 },
-    [72] = { type = "spell", id = 999 },
+    [30] = { type = "spell", id = 999 },
+    -- Bar 4 onwards holds character state (consumables, flasks), so a template
+    -- never reads it and the probe must not count it.
+    [40] = { type = "item", id = 5512 },
 }
 Wow.knownSpells = { [999] = false }
 Wow.baseSpells = { [999] = 111 }
@@ -866,8 +869,9 @@ check(ns:GetCommands().sync ~= nil, "the sync command is registered while enable
 Wow.clearMessages()
 ns.HandleCommand("sync probe")
 local probe = table.concat(Wow.messages, "\n")
-check(probe:find("3 filled", 1, true), "the probe counts filled slots", probe)
-check(Wow.actionBarReads == 72, "the sweep covers all six pages", Wow.actionBarReads)
+check(probe:find("3 of 36 filled", 1, true), "the probe counts filled slots in the synced bars", probe)
+check(Wow.actionBarReads == 36, "the sweep stops after the third bar", Wow.actionBarReads)
+check(probe:find("syncing 36 of 72 slots", 1, true), "the probe names the sync scope", probe)
 check(probe:find("1 known (0 granted outside the spellbook), 1 rejected", 1, true),
     "spell knowledge is checked", probe)
 check(probe:find("spell 999 rejected (base 111, inBook false, known false)", 1, true),
@@ -950,7 +954,12 @@ Wow.install()
 
 local ns = freshLoad()
 Wow.playerName = "Tester"
-Wow.actionBar = { [1] = { type = "spell", id = 133 }, [13] = { type = "macro", id = 2 } }
+Wow.actionBar = {
+    [1] = { type = "spell", id = 133 },
+    [13] = { type = "macro", id = 2 },
+    -- Consumables live on the later bars and are per character, never synced.
+    [40] = { type = "item", id = 5512 },
+}
 Wow.macros = {
     [1] = { name = "Unused", body = "/yell" },
     [2] = { name = "Fireball", body = "/cast Fireball" },
@@ -976,6 +985,25 @@ check(record and record.talents and #record.talents.importString == 105,
 check(record and record.talents.specID == 253, "the talent record names its spec",
     record and record.talents and record.talents.specID)
 check(record and record.previous == nil, "a first capture has no previous revision")
+check(record and record.bars[40] == nil,
+    "a slot on the fourth bar is not part of the template", record and record.bars[40])
+check(record and record.filled == 2, "only the synced bars are counted", record and record.filled)
+
+-- Rearranging a consumable on bar 4 is not a template change, so it must not
+-- change the signature either: `show` would otherwise report churn that no
+-- apply will ever act on.
+local signatureBefore = record.signature
+Wow.actionBar[40] = nil
+Wow.actionBar[41] = { type = "item", id = 5512 }
+Wow.actionBar[42] = { type = "item", id = 22829 }
+Wow.now = Wow.now + 1
+ns.HandleCommand("sync save")
+check(ns.db.sync.templates["HUNTER"][1].signature == signatureBefore,
+    "moving consumables on the later bars leaves the signature alone",
+    ns.db.sync.templates["HUNTER"][1].signature)
+Wow.actionBar[40] = { type = "item", id = 5512 }
+Wow.actionBar[41], Wow.actionBar[42] = nil, nil
+Wow.now = Wow.now + 1
 
 -- Capturing the same layout again must not stack revisions: the timestamp
 -- moves, the record does not.

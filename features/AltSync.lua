@@ -191,10 +191,24 @@ end
 -- Action bars
 --------------------------------------------------------------------------
 
+-- A template covers the first three bars only: the main bar and the two
+-- beside it, slots 1..36. Bars 4-6 are where character-specific things live -
+-- consumables and flasks (level- and stock-dependent), hearthstones, profession
+-- tools, quest items - so copying them to an alt would be wrong by design, not
+-- merely incomplete. Widening this is a one-line change, but each bar past the
+-- third needs a reason that is not "it happened to be filled".
+local SYNCED_BARS = 3
+
 -- 6 pages of 12 buttons, page N owning slots N*12-11 .. N*12. Read from the
 -- globals so a client that widens the bar is measured by its own numbers.
 local function BarDimensions()
     return tonumber(NUM_ACTIONBAR_PAGES) or 6, tonumber(NUM_ACTIONBAR_BUTTONS) or 12
+end
+
+-- Returns how many slots a template covers, and how many the client has.
+local function SyncedSlots()
+    local pages, perPage = BarDimensions()
+    return math.min(SYNCED_BARS, pages) * perPage, pages * perPage
 end
 
 -- Two different questions: IsSpellKnownOrInSpellBook asks about the spellbook,
@@ -225,10 +239,10 @@ end
 -- Returns the slots that hold an action, plus counts. A secret slot is
 -- reported instead of stored: a partial template is worse than none.
 local function SweepBars()
-    local pages, perPage = BarDimensions()
+    local synced, available = SyncedSlots()
     local slots = {}
     local stats = {
-        total = pages * perPage, filled = 0, secret = 0, spells = 0,
+        total = synced, available = available, filled = 0, secret = 0, spells = 0,
         known = 0, granted = 0, unknown = 0, unreadable = 0, skipped = {},
     }
 
@@ -271,10 +285,12 @@ end
 local TYPE_CODES = { spell = 1, macro = 2, item = 3, summon = 4, mount = 5 }
 
 local function Signature(bars)
-    local pages, perPage = BarDimensions()
+    local synced = SyncedSlots()
     local hash = 7
 
-    for slot = 1, pages * perPage do
+    -- Only the synced slots: a consumable moved on bar 5 is not a template
+    -- change and must not look like one.
+    for slot = 1, synced do
         local action = bars[slot]
         if action then
             local id = type(action.id) == "number" and action.id or 0
@@ -549,8 +565,10 @@ end
 --------------------------------------------------------------------------
 
 local function ProbeBars()
-    local pages, perPage = BarDimensions()
-    ns:Print(("  bars: %d pages x %d buttons"):format(pages, perPage))
+    local synced, available = SyncedSlots()
+    local perPage = select(2, BarDimensions())
+    ns:Print(("  bars: syncing %d of %d slots (%d buttons per bar), bars 4-6 are per character")
+        :format(synced, available, perPage))
     ns:Print("  bar api: " .. table.concat({
         Report("GetActionInfo", type(GetActionInfo) == "function"),
         Report("C_ActionBar.GetSpell", Exists(C_ActionBar, "GetSpell")),
@@ -563,7 +581,8 @@ local function ProbeBars()
     }, ", "))
 
     local slots, stats = SweepBars()
-    ns:Print(("  slots: %d filled, %d unreadable (secret)"):format(stats.filled, stats.secret))
+    ns:Print(("  slots: %d of %d filled, %d unreadable (secret)"):format(
+        stats.filled, stats.total, stats.secret))
     -- "Granted" means the client says the character has the ability without
     -- listing it in the spellbook; an import must not treat those as missing.
     ns:Print(("  spell slots: %d known (%d granted outside the spellbook), %d rejected, %d unreadable"):format(
