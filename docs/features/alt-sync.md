@@ -16,16 +16,22 @@ workflow:
 ## Shape
 
 ```
-MyQolDB.sync.templates[classFile][specIndex] = {
-    capturedAt  = <time>,
-    capturedBy  = "<Name>-<Realm>",
-    source      = "logout" | "spec-change" | "manual",
-    talents     = "<import string>",
-    macros      = { [index] = { name, icon, body } },
-    bars        = { [slot] = { type, id, subType } },
+MyQolDB.sync = {
+    owners    = { [classFile] = charKey },                        -- who owns the template
+    templates = { [classFile] = { [specIndex] = record } },
+    specIDs   = { [classFile] = { [specIndex] = specID } },       -- survives logout teardown
+    follow    = { [charKey] = true },                             -- opt-in login apply
+    undo      = { [charKey] = { bars, macros, at } },             -- what the last apply replaced
 }
-MyQolDB.sync.follow[charKey]  = true          -- alt opted in to login apply
-MyQolDB.sync.template[classFile] = charKey    -- which character owns the template
+
+record = {
+    capturedAt = <time>, capturedBy = "<Name>-<Realm>", source = "logout"|"spec-change"|"manual",
+    specIndex  = 1, specID = 253, signature = "6bb2fa99", filled = 22,
+    bars       = { [slot] = { type, id, subType, role } },
+    macros     = { { index, name, icon, body }, ... },          -- only macros these bars use
+    talents    = { importString, serializationVersion, configID, specID, specIndex },
+    previous   = { ...same shape, one revision deep... },
+}
 ```
 
 One file per class, one template per spec, because both halves are spec-scoped:
@@ -45,9 +51,15 @@ third would need a reason other than "it happened to be filled".
 ## Decisions
 
 **Which character is the template.** Explicit, stored in
-`sync.template[classFile]`, set with `/mq sync template`. Nothing is inferred
+`sync.owners[classFile]`, set with `/mq sync template`. Nothing is inferred
 from level or recency: a template that silently moves is worse than one that is
 a nuisance to set.
+
+**Apply is opt-in per character.** `/mq sync apply` always works; logging in and
+applying automatically needs `/mq sync follow` on that character. A feature that
+rewrites bars unprompted on every alt is the kind of thing that gets an addon
+deleted after one surprise, so the default is off and the opt-in is stored per
+character. The template owner never follows its own template.
 
 **Capture is automatic.** The template character's data is captured on
 `PLAYER_LOGOUT` and on `PLAYER_SPECIALIZATION_CHANGED`. Logout alone is not
@@ -127,7 +139,10 @@ an existing one by name and body before anything is created.
 
 `ImportLoadout` needs decoded entries, and Blizzard's decoder lives in
 `ClassTalentImportExportMixin`, part of the load-on-demand
-`Blizzard_PlayerSpells`. Two options, both viable; pick one in phase 2:
+`Blizzard_PlayerSpells`. Talents are captured but **not applied yet**: apply
+covers bars and macros. When they are, talents go first in the run (they are
+free to change in retail and can unlock abilities the bars want), and one of
+these two options gets picked:
 
 1. **Reuse the mixin.** `C_AddOns.LoadAddOn("Blizzard_PlayerSpells")`, then a
    throwaway frame mixed with `ClassTalentImportExportMixin` supplying
@@ -150,6 +165,9 @@ an existing one by name and body before anything is created.
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
 | `/mq sync show` | templates stored for this class: slots, signature, age, stale marker |
 | `/mq sync diff` | what apply would change on this character, slot by slot, without doing it |
+| `/mq sync apply` | put this class's template on this character (bars 1–3, macros) |
+| `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
+| `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 
 ## Positions are the product
@@ -172,7 +190,7 @@ makes the *position* the deliverable, and rules out the obvious conveniences:
 `Sync:PlanBars(template, current)` turns that into an ordered list of
 `place`/`clear` operations keyed by the template's own slot numbers, which is
 pure logic and therefore offline-tested (see `dev/run.lua`). `/mq sync diff`
-prints it; apply will execute it.
+prints it and `/mq sync apply` executes it.
 
 Clearing uses the path Blizzard's own buttons use at drag start:
 
@@ -182,6 +200,40 @@ ClearCursor()        -- drops it nowhere
 ```
 
 Both require being out of combat.
+
+## Apply: how a run works
+
+`/mq sync apply` executes the plan that `diff` printed, in this order:
+
+1. **Refuse or nothing.** Combat, a vehicle, something already on the cursor, a
+   secret slot, or an empty stored record all refuse the *whole* run before the
+   first write. There is no half-applied state to clean up afterwards.
+2. **Snapshot.** The current bars and their macros are stored in
+   `sync.undo[charKey]` so `undo` can put them back.
+3. **Macros.** For every macro the plan actually places, an existing macro with
+   the same name *and* body is reused (its index is remapped into the template's
+   slot), otherwise one is created in the character pool and written with
+   `EditMacro`. Reuse is not a nicety: the pools are 120 + 30 and a character
+   macro that gets recreated on every apply is a leak the player has to clean up
+   by hand.
+4. **Bars.** Each operation lifts and drops through the cursor path above, then
+   **reads the slot back** with `GetActionInfo` and compares. A placement that
+   does not read back as written is reported as `landed wrong`, not as done.
+5. **Report.** Per slot: what was placed, cleared or skipped, with the reason.
+   Totals on the last line. `apply` is idempotent: a second run on a synced
+   character reports `already match` and writes nothing.
+
+Skip reasons are deliberate and separate from failures:
+
+| Skipped | Why |
+| --- | --- |
+| `not in the bags` | the template's item is character-specific; an alt without it keeps the slot empty |
+| `<type> actions are not synced yet` | companions and pet actions have no pickup path in addon code, so they cannot be reproduced; the slot is left empty rather than wrong |
+| macro `not written` | no macro slot left, or the client refused the write |
+
+`undo` runs the same code on the snapshot, with one difference: it does not
+record itself. An undo that stored its own state would be repeatable, and the
+second run would reapply the template instead of restoring anything.
 
 ## Capture rules
 
@@ -225,6 +277,9 @@ signature instead of a bare `nil`.
 - how many slots are filled, how many are spells, how many those spells are
   known to this character;
 - macro counts, caps and whether bodies read;
+- which write-path functions exist (`PlaceAction`, `PickupAction`,
+  `GetCursorInfo`, `CreateMacro`, `EditMacro`, the three pickups), since apply
+  depends on all of them;
 - `CanEditTalents` / `CanChangeTalents` with the client's own refusal text,
   the active config, the import string length, decoder availability.
 
@@ -275,4 +330,26 @@ Capture:
 6. Run `/mq sync probe` once to confirm the four previously rejected spell
    slots now report `granted outside the spellbook` instead of `rejected`.
 
-Apply: not built yet.
+Apply (bars and macros; talents are still capture-only):
+
+1. On an alt of a class that has a template, `/mq sync diff` first. Note the
+   slots it lists — that is exactly what `apply` should touch.
+2. `/mq sync apply`. Expect one line per slot, then
+   `N placed, N cleared, N skipped, 0 landed wrong`.
+3. Check the three bars in the UI, not just the chat lines: the abilities are on
+   the template's buttons, and the slots the template leaves empty really are
+   empty (no leftover ability sitting where nothing belongs).
+4. Press a placement that involves a macro. It must fire what the template's
+   macro fires, even though the macro's index differs. Then `/macro` (or the
+   macro UI) and confirm the body and name match, and that a macro with the same
+   body was *not* duplicated.
+5. Bars 4–6 must be untouched.
+6. `/mq sync undo` → the alt is back to the layout from step 1, followed by
+   `nothing to undo` if run again.
+7. `/mq sync follow`, `/reload`, and watch the login: within a few seconds the
+   `alt sync: following the ... template` report appears and the bars match.
+   `/mq sync follow` again, `/reload`: no apply, no messages.
+8. Try `/mq sync apply` during combat and with something held on the cursor: it
+   must refuse and change nothing.
+9. Log the template character in and apply there: `already match`, no writes.
+

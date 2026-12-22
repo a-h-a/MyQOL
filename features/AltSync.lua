@@ -2,8 +2,13 @@
 --
 -- Phase 1 is capture. A character designated as the template for its class
 -- records the active spec's bars, the macros those bars reference and the
--- talent import string. Capture runs on logout and on spec change, and never
--- writes to a bar: apply is phase 2.
+-- talent import string. Capture runs on logout and on spec change, never from a
+-- bar write.
+--
+-- Phase 2 is apply. An alt of the same class takes that layout either on demand
+-- (`/mq sync apply`) or on login when it opts in (`/mq sync follow`). Bars 1-3
+-- only: those three carry combat muscle memory, while bars 4-6 hold level- and
+-- stock-dependent consumables that must stay per character.
 --
 -- Two client facts shape the code. Bars are per specialization and only the
 -- active spec is readable, so a template is stored per class *and* spec.
@@ -142,6 +147,8 @@ end
 --   owners    = { [classFile] = charKey },            -- who owns the template
 --   templates = { [classFile] = { [specIndex] = record } },
 --   specIDs   = { [classFile] = { [specIndex] = specID } },
+--   follow    = { [charKey] = true },                 -- applies on login
+--   undo      = { [charKey] = { bars, macros, at } }, -- what the last apply replaced
 -- }
 --
 -- `specIDs` exists because logout is a bad moment to ask the client which spec
@@ -163,6 +170,8 @@ local function Db()
     db.sync.owners = db.sync.owners or {}
     db.sync.templates = db.sync.templates or {}
     db.sync.specIDs = db.sync.specIDs or {}
+    db.sync.follow = db.sync.follow or {}
+    db.sync.undo = db.sync.undo or {}
     return db.sync
 end
 
@@ -589,6 +598,10 @@ local function ProbeBars()
         Report("C_ActionBar.HasAction", Exists(C_ActionBar, "HasAction")),
         Report("C_ActionBar.PutActionInSlot", Exists(C_ActionBar, "PutActionInSlot")),
         Report("PlaceAction", type(PlaceAction) == "function"),
+        Report("PickupAction", type(PickupAction) == "function"),
+        Report("GetCursorInfo", type(GetCursorInfo) == "function"),
+        Report("CreateMacro", type(CreateMacro) == "function"),
+        Report("EditMacro", type(EditMacro) == "function"),
         Report("C_Spell.PickupSpell", Exists(C_Spell, "PickupSpell")),
         Report("PickupMacro", type(PickupMacro) == "function"),
         Report("C_Item.PickupItem", Exists(C_Item, "PickupItem")),
@@ -874,6 +887,318 @@ local function DescribeAction(action)
 end
 
 --------------------------------------------------------------------------
+-- Writing
+--------------------------------------------------------------------------
+
+-- Apply is the only code here that changes the character, so it fails in one
+-- piece: every reason to refuse is checked before the first write. The client
+-- allows a bar write only out of combat, out of a vehicle and with an empty
+-- cursor, and a refused call raises instead of returning nil, so the writes go
+-- through Call() and each placement is read back before it is reported as done.
+--
+-- Macros are the one write that cannot be undone by a bar write: a created
+-- macro stays in the pool. That is why an existing macro with the same name and
+-- body is reused rather than recreated, and why the pools are checked for room
+-- before anything is written at all.
+
+local function CanWrite()
+    if InCombatLockdown and InCombatLockdown() then
+        return false, "in combat"
+    end
+    if UnitHasVehicleUI and UnitHasVehicleUI("player") then
+        return false, "in a vehicle"
+    end
+
+    local ok, cursorType = Call(GetCursorInfo)
+    if ok and cursorType ~= nil and not Util.IsSecret(cursorType) then
+        return false, "something is on the cursor; drop it first"
+    end
+    return true
+end
+
+local function MacroCounts()
+    local ok, account, character = Call(GetNumMacros)
+    if not ok then
+        return 0, 0
+    end
+    return tonumber(account) or 0, tonumber(character) or 0
+end
+
+-- Caps are read from Constants.MacroConsts by MacroCaps(), which answers nil on
+-- a client that moved them; the addon ships for 12.1.7, whose values are these.
+local function MacroCapsList()
+    local account, character = MacroCaps()
+    return tonumber(account) or 120, tonumber(character) or 30
+end
+
+-- Account macros are 1..accountCap, character macros the block above them. A
+-- template's index is not reusable here: the pools filled up differently on
+-- every character, so only the shape of the pools says where they live. Both
+-- pools are scanned whole rather than up to their counts, because deleting a
+-- macro leaves a hole and a hole is still a valid index.
+local function MacroIndices()
+    local accountCap, characterCap = MacroCapsList()
+    local indices = {}
+
+    for index = 1, accountCap + characterCap do
+        indices[#indices + 1] = index
+    end
+    return indices
+end
+
+-- Identity is name plus body, the same rule the plan uses to decide two macro
+-- slots already match. A match is returned untouched: rewriting an existing
+-- macro would edit a macro the character may share with something else.
+local function FindMacro(entry)
+    for _, index in ipairs(MacroIndices()) do
+        local macro = ReadMacro(index)
+        if macro and macro.name == entry.name and macro.body == (entry.body or "") then
+            return index
+        end
+    end
+    return nil
+end
+
+-- A macro created for an alt goes to the *character* pool, never the account
+-- one: an account macro would appear in the macro list of every character on the
+-- account, which is interference nobody asked for. A full character pool is a
+-- refusal with a reason, not a silent fallback into the shared pool.
+local function NewMacro(entry)
+    local _, characterCap = MacroCapsList()
+    local _, character = MacroCounts()
+    if character >= characterCap then
+        return nil, ("no character macro slots left (%d/%d)"):format(character, characterCap)
+    end
+
+    local icon = type(entry.icon) == "number" and entry.icon or nil
+
+    -- Blizzard's own macro popup passes the name here and sets the body through
+    -- EditMacro(), so the call below is only asked for a free index; the name
+    -- and body are then written explicitly and the result read back.
+    local ok, index = Call(CreateMacro, entry.name or "", icon, nil, true)
+    if not ok or type(index) ~= "number" then
+        return nil, "the client refused the macro"
+    end
+
+    local edited = Call(EditMacro, index, entry.name, icon, entry.body or "")
+    if not edited then
+        return nil, "the macro was created but could not be written"
+    end
+
+    local macro = ReadMacro(index)
+    if not macro or macro.body ~= (entry.body or "") then
+        return nil, "the macro did not read back as written"
+    end
+    return index, nil, true
+end
+
+-- Returns the index this character's bar slot should point at, whether it had
+-- to be created, and the reason it failed.
+local function ResolveMacro(entry)
+    local existing = FindMacro(entry)
+    if existing then
+        return existing, false, nil
+    end
+
+    local index, reason, created = NewMacro(entry)
+    return index, created == true, reason
+end
+
+local function ClearSlot(slot)
+    local ok = Call(PickupAction, slot)
+    ClearCursor()
+    return ok
+end
+
+-- A slot read back as secret cannot be compared with anything, so it is
+-- reported as its own outcome instead of being folded into "empty" - claiming a
+-- slot is empty when the client refused to say so would be a lie the player
+-- would only discover by pressing the button.
+local function ReadSlotAction(slot)
+    local ok, actionType, id, subType = Call(GetActionInfo, slot)
+    if not ok or Util.IsSecret(actionType) or Util.IsSecret(id) then
+        return nil, true
+    end
+    if actionType == nil then
+        return nil, false
+    end
+    return { type = actionType, id = id, subType = subType }, false
+end
+
+local function VerifySlot(slot, action, macroIndex)
+    local found = ReadSlotAction(slot)
+    if not found or found.type ~= action.type then
+        return false
+    end
+    if action.type == "macro" then
+        return SameMacro(found.id, macroIndex)
+    end
+    return found.id == action.id
+end
+
+-- An item on bar 1-3 is character-specific by nature (a trinket, a profession
+-- tool), so it is placed only when this character actually carries one; picking
+-- up an item the bags do not have leaves the slot empty and reports success.
+local function PickUp(action, macroMap)
+    if action.type == "spell" then
+        return Call(C_Spell.PickupSpell, action.id)
+    elseif action.type == "macro" then
+        local index = macroMap[action.id]
+        if not index then
+            return false, "its macro is missing here"
+        end
+        return Call(PickupMacro, index)
+    elseif action.type == "item" then
+        local ok, count = Call(C_Item.GetItemCount, action.id)
+        if ok and (tonumber(count) or 0) < 1 then
+            return false, "not in the bags"
+        end
+        return Call(C_Item.PickupItem, action.id)
+    end
+
+    return false, ("%s actions are not synced yet"):format(Describe(action.type))
+end
+
+-- PlaceAction is the global Blizzard's own drag-and-drop ends in;
+-- C_ActionBar.PutActionInSlot is the same write under the namespace. Trying both
+-- keeps the feature from depending on which one a client keeps.
+local function PlaceOnSlot(slot)
+    local place = PlaceAction or (C_ActionBar and C_ActionBar.PutActionInSlot)
+    return Call(place, slot)
+end
+
+local function PlaceInto(slot, action, macroMap)
+    ClearSlot(slot)
+
+    local ok, reason = PickUp(action, macroMap)
+    if not ok then
+        ClearCursor()
+        return false, reason or "the client refused the pickup"
+    end
+
+    local cursorOk, cursorType = Call(GetCursorInfo)
+    if not cursorOk or cursorType == nil or Util.IsSecret(cursorType) then
+        ClearCursor()
+        return false, "the client would not pick it up"
+    end
+
+    local placed = PlaceOnSlot(slot)
+    ClearCursor()
+    if not placed then
+        return false, "the client refused the placement"
+    end
+    return true
+end
+
+local function RunPlace(report, op, macroMap)
+    local ok, reason = PlaceInto(op.slot, op.want, macroMap)
+    if not ok then
+        report.skipped = report.skipped + 1
+        report.lines[#report.lines + 1] = ("  %2d: |cffffaa00skipped|r %s (%s)"):format(
+            op.slot, DescribeAction(op.want), tostring(reason))
+        return
+    end
+
+    if VerifySlot(op.slot, op.want, macroMap[op.want.id]) then
+        report.placed = report.placed + 1
+        report.lines[#report.lines + 1] = ("  %2d: %s"):format(
+            op.slot, DescribeAction(op.want))
+    else
+        report.failed = report.failed + 1
+        local found, secret = ReadSlotAction(op.slot)
+        report.lines[#report.lines + 1] = ("  %2d: |cffff5555landed wrong|r %s (found %s)"):format(
+            op.slot, DescribeAction(op.want),
+            secret and "a secret slot" or DescribeAction(found))
+    end
+end
+
+local function RunClear(report, op)
+    ClearSlot(op.slot)
+    local found, secret = ReadSlotAction(op.slot)
+    if found then
+        report.failed = report.failed + 1
+        report.lines[#report.lines + 1] = ("  %2d: |cffff5555could not clear|r %s"):format(
+            op.slot, DescribeAction(found))
+    elseif secret then
+        report.failed = report.failed + 1
+        report.lines[#report.lines + 1] = ("  %2d: |cffff5555could not confirm|r the slot came back secret"):format(
+            op.slot)
+    else
+        report.cleared = report.cleared + 1
+        report.lines[#report.lines + 1] = ("  %2d: cleared %s"):format(
+            op.slot, DescribeAction(op.have))
+    end
+end
+
+-- Applies a stored record to this character's active spec. Returns the report,
+-- or nil plus the reason the run was refused before any write happened. The
+-- pre-run bars and macros travel in the report, which is what `undo` restores.
+function Sync:Apply(record)
+    local canWrite, reason = CanWrite()
+    if not canWrite then
+        return nil, reason
+    end
+    if type(record) ~= "table" or type(record.bars) ~= "table" then
+        return nil, "the stored template is empty"
+    end
+
+    local bars, stats = SweepBars()
+    if stats.secret > 0 then
+        return nil, ("%d current slot(s) came back secret"):format(stats.secret)
+    end
+
+    local report = {
+        placed = 0, cleared = 0, skipped = 0, failed = 0,
+        macrosReused = 0, macrosCreated = 0, lines = {},
+        before = { bars = bars, macros = CaptureMacros(bars) },
+    }
+
+    local ops = Sync:PlanBars(record.bars, bars)
+    report.ops = #ops
+    if #ops == 0 then
+        return report
+    end
+
+    -- Macros first: a bar slot can only point at a macro that exists, and the
+    -- plan's slot numbers refer to the stored indices. Only macros the plan
+    -- actually places are resolved; creating the rest would leave a macro on the
+    -- alt that nothing uses.
+    local needed, macroMap = {}, {}
+    for _, op in ipairs(ops) do
+        if op.op == "place" and op.want.type == "macro" then
+            needed[op.want.id] = true
+        end
+    end
+
+    for _, entry in ipairs(record.macros or {}) do
+        if needed[entry.index] then
+            local index, created, macroReason = ResolveMacro(entry)
+            if index then
+                macroMap[entry.index] = index
+                if created then
+                    report.macrosCreated = report.macrosCreated + 1
+                else
+                    report.macrosReused = report.macrosReused + 1
+                end
+            else
+                report.lines[#report.lines + 1] = ("  macro %s: |cffff5555not written|r (%s)"):format(
+                    tostring(entry.name), tostring(macroReason))
+            end
+        end
+    end
+
+    for _, op in ipairs(ops) do
+        if op.op == "clear" then
+            RunClear(report, op)
+        else
+            RunPlace(report, op, macroMap)
+        end
+    end
+
+    return report
+end
+
+--------------------------------------------------------------------------
 -- Commands
 --------------------------------------------------------------------------
 
@@ -1116,12 +1441,165 @@ local function Claim()
     end
 end
 
+local function PrintReport(heading, report)
+    ns:Print(heading)
+    for _, line in ipairs(report.lines) do
+        ns:Print(line)
+    end
+    ns:Print(("  %d placed, %d cleared, %d skipped, %d landed wrong"):format(
+        report.placed, report.cleared, report.skipped, report.failed))
+    local touched = report.macrosCreated + report.macrosReused
+    if touched > 0 then
+        ns:Print(("  %d macro(s): %d created, %d reused"):format(
+            touched, report.macrosCreated, report.macrosReused))
+    end
+end
+
+-- One apply path for the command, the login follow-up and undo. The bars this
+-- character had are stored before the first write, because a template that turns
+-- out to be wrong is otherwise only recoverable by hand. `remember` is off for
+-- undo: an undo that recorded itself would be repeatable, and the second run
+-- would reapply the template instead of restoring anything.
+local function ApplyRecord(record, heading, options)
+    local db = Db()
+    local charKey = CharKey()
+    local quiet = options and options.quiet
+    local remember = not (options and options.remember == false)
+
+    local report, reason = Sync:Apply(record)
+    if not report then
+        if not quiet then
+            ns:Print("apply refused: " .. tostring(reason))
+        end
+        return nil, reason
+    end
+
+    if db and charKey and remember and report.ops > 0 then
+        report.before.at = time()
+        db.undo[charKey] = report.before
+    end
+
+    if quiet and report.ops == 0 then
+        return report
+    end
+    PrintReport(heading, report)
+    return report
+end
+
+local function ApplyTemplate()
+    local db = Db()
+    local classFile = ClassFile()
+    local specIndex = CurrentSpec()
+    if not db or not classFile or not specIndex then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local perClass = db.templates[classFile]
+    local record = perClass and perClass[specIndex]
+    if not record then
+        ns:Print(("no %s template for spec %s; capture it on the template character"):format(
+            classFile, Describe(specIndex)))
+        return
+    end
+
+    ApplyRecord(record, ("alt sync: %s template, spec %s (sig %s, captured %s)"):format(
+        classFile, Describe(specIndex), Describe(record.signature or "-"),
+        DescribeAge(record.capturedAt)))
+end
+
+local function Undo()
+    local db = Db()
+    local charKey = CharKey()
+    if not db or not charKey then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local snapshot = db.undo[charKey]
+    if not snapshot then
+        ns:Print("nothing to undo; apply stores the bars it replaces")
+        return
+    end
+
+    -- The snapshot is applied through the same code path as a template, so it
+    -- obeys the same combat and cursor rules.
+    local before = { bars = snapshot.bars, macros = snapshot.macros }
+    db.undo[charKey] = nil
+    ApplyRecord(before, ("alt sync undo: bars as they were %s"):format(
+        DescribeAge(snapshot.at)), { remember = false })
+end
+
+local function ToggleFollow()
+    local db = Db()
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    if not db or not classFile or not charKey then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    if db.follow[charKey] then
+        db.follow[charKey] = nil
+        ns:Print(("this character no longer follows the %s template"):format(classFile))
+    elseif db.owners[classFile] == charKey then
+        ns:Print(("this character owns the %s template; it does not follow it"):format(classFile))
+    else
+        db.follow[charKey] = true
+        ns:Print(("this character applies the %s template on login"):format(classFile))
+    end
+end
+
+-- Bars and macros settle a moment after PLAYER_ENTERING_WORLD, so the follow-up
+-- waits instead of reading a half-restored bar. A character that lands in
+-- combat simply gets skipped: nothing here is worth fighting the client for,
+-- and /mq sync apply does the same work when the fight is over.
+local FOLLOW_DELAY = 5
+
+local function FollowOnLogin()
+    local db = Db()
+    local classFile = ClassFile()
+    local charKey = CharKey()
+    if not db or not classFile or not charKey then
+        return
+    end
+    if db.owners[classFile] == charKey or not db.follow[charKey] then
+        return
+    end
+
+    C_Timer.After(FOLLOW_DELAY, function()
+        local current = Db()
+        if not current or not current.follow[charKey] then
+            return
+        end
+
+        local specIndex = CurrentSpec()
+        local perClass = current.templates[classFile]
+        local record = perClass and specIndex and perClass[specIndex]
+        if not record then
+            ns:Print(("alt sync: no %s template for spec %s yet"):format(
+                classFile, Describe(specIndex)))
+            return
+        end
+
+        local report = ApplyRecord(record,
+            ("alt sync: following the %s template, spec %s"):format(
+                classFile, Describe(specIndex)), { quiet = true })
+        if report and report.ops == 0 then
+            return
+        end
+    end)
+end
+
 local HELP = {
     "probe                - report whether bars, macros and talents are readable",
     "template             - make this character the template for its class",
     "save                 - capture the active spec now",
     "show                 - what is stored for this class, and how old",
     "diff                 - what apply would change on this character",
+    "apply                - put this class's template on this character",
+    "undo                 - put back the bars the last apply replaced",
+    "follow               - toggle applying the template on login",
     "roles                - where each template puts its interrupt",
 }
 
@@ -1130,7 +1608,7 @@ local function PrintHelp()
     for _, line in ipairs(HELP) do
         ns:Print("  " .. line)
     end
-    ns:Print("  apply lands once capture has been checked in-game")
+    ns:Print("  bars 1-3 only; talents are captured but not applied yet")
 end
 
 ns:NewFeature({
@@ -1150,6 +1628,7 @@ ns:NewFeature({
         -- Remember the spec ID while the client can still answer for it; the
         -- logout capture needs it and cannot ask for it then.
         ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, RememberCurrentSpec)
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, FollowOnLogin)
         RememberCurrentSpec()
 
         ns:RegisterCommand("sync", "Alt sync templates (capture only)", function(rest)
@@ -1166,6 +1645,12 @@ ns:NewFeature({
                 Sync:Show()
             elseif verb == "diff" then
                 Sync:Diff()
+            elseif verb == "apply" then
+                ApplyTemplate()
+            elseif verb == "undo" then
+                Undo()
+            elseif verb == "follow" then
+                ToggleFollow()
             elseif verb == "roles" then
                 Sync:Roles()
             else

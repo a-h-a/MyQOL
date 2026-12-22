@@ -1240,13 +1240,207 @@ check(ns.db.sync.templates["HUNTER"][1] == storedBefore,
     "diff changes nothing")
 
 --------------------------------------------------------------------------
+-- Alt sync: apply
+--
+-- Apply is the only code in the addon that writes to a character, so these
+-- checks follow one run end to end: capture on the template character, apply on
+-- an alt, read every slot back, undo it, apply again, then every refusal.
+--------------------------------------------------------------------------
+
+local ns = freshLoad()
+local Sync = ns.AltSync
+
+local function countMacros()
+    local total = 0
+    for _ in pairs(Wow.macros) do
+        total = total + 1
+    end
+    return total
+end
+
+Wow.playerName = "Tester"
+Wow.playerClass = "HUNTER"
+Wow.inCombat = false
+Wow.cursor = nil
+Wow.secretActionFields = false
+Wow.itemCounts = { [5512] = 5 }
+Wow.macros = { [121] = { name = "Burst", icon = 133, body = "/cast Fireball" } }
+Wow.macroCounts = { 0, 1 }
+Wow.actionBar = {
+    [1] = { type = "spell", id = 8092 },
+    [3] = { type = "spell", id = 15407 },
+    [13] = { type = "macro", id = 121 },
+    -- An item and a companion on the combat bars: the template stores both, and
+    -- apply has to be honest about what it can and cannot reproduce.
+    [20] = { type = "item", id = 22829 },
+    [31] = { type = "summon", id = 35507, subType = "CRITTER" },
+    -- Bar 4 is out of scope and must survive any apply untouched.
+    [40] = { type = "item", id = 5512 },
+}
+Wow.fire("ADDON_LOADED", "MyQol")
+Wow.fire("PLAYER_LOGIN")
+ns.HandleCommand("sync template")
+local record = ns.db.sync.templates["HUNTER"][1]
+check(record and record.bars[13] and record.bars[13].type == "macro",
+    "the template stores its macro slot")
+check(record and record.macros and #record.macros == 1
+    and record.macros[1].body == "/cast Fireball",
+    "the template carries the macro its bars use")
+
+-- The alt: one ability in the wrong place, a defenceless slot 2, no macro of its
+-- own and an empty bag for the template's item.
+Wow.playerName = "Alt"
+Wow.actionBar = {
+    [1] = { type = "spell", id = 8940 },
+    [2] = { type = "item", id = 5512 },
+    [40] = { type = "item", id = 5512 },
+}
+Wow.macros = { [1] = { name = "Food", icon = 1, body = "/use Hearthstone" } }
+Wow.macroCounts = { 1, 0 }
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+local applied = Wow.output()
+
+check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
+    "apply places the template's ability on its own slot", Wow.actionBar[1] and Wow.actionBar[1].id)
+check(Wow.actionBar[2] == nil, "apply clears a slot the template leaves empty")
+check(Wow.actionBar[3] and Wow.actionBar[3].id == 15407,
+    "apply keeps the rest of the layout in place", Wow.actionBar[3] and Wow.actionBar[3].id)
+check(Wow.actionBar[20] == nil, "an item the alt does not carry leaves the slot empty")
+check(Wow.actionBar[31] == nil, "an action type that cannot be reproduced is skipped")
+check(Wow.actionBar[40] and Wow.actionBar[40].id == 5512,
+    "bars past the third are never touched")
+check(applied:find("3 placed, 1 cleared, 2 skipped, 0 landed wrong", 1, true),
+    "the report counts what happened", applied)
+check(applied:find("not in the bags", 1, true), "the skipped item gives its reason", applied)
+check(applied:find("summon actions are not synced yet", 1, true),
+    "the skipped companion gives its reason", applied)
+
+local macroSlot = Wow.actionBar[13]
+check(macroSlot and macroSlot.type == "macro" and macroSlot.id ~= nil,
+    "the macro slot is filled", macroSlot and macroSlot.type)
+local created = macroSlot and Wow.macros[macroSlot.id]
+check(created and created.name == "Burst" and created.body == "/cast Fireball",
+    "the missing macro is created with the template's name and body",
+    created and (tostring(created.name) .. " / " .. tostring(created.body)))
+check(created and created.isCharacter == true, "a new macro goes to the character pool")
+check(countMacros() == 2, "exactly one macro was added", countMacros())
+
+-- Undo restores what apply replaced, and only that.
+Wow.clearMessages()
+ns.HandleCommand("sync undo")
+local undone = Wow.output()
+check(Wow.actionBar[1] and Wow.actionBar[1].id == 8940,
+    "undo puts the alt's own ability back", Wow.actionBar[1] and Wow.actionBar[1].id)
+check(Wow.actionBar[2] and Wow.actionBar[2].type == "item" and Wow.actionBar[2].id == 5512,
+    "undo puts a cleared item back", Wow.actionBar[2] and Wow.actionBar[2].id)
+check(Wow.actionBar[13] == nil, "undo clears the slot apply filled")
+check(undone:find("bars as they were", 1, true), "undo says what it restored", undone)
+
+Wow.clearMessages()
+ns.HandleCommand("sync undo")
+check(Wow.output():find("nothing to undo", 1, true),
+    "undo is consumed, not repeatable", Wow.output())
+
+-- A second apply must reuse the macro it created rather than stack a duplicate
+-- next to it: the same macro is the same name and body, whatever its index.
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+local reapplied = Wow.output()
+check(countMacros() == 2, "a second apply creates no second macro", countMacros())
+check(reapplied:find("1 macro(s): 0 created, 1 reused", 1, true),
+    "the report says the macro was reused", reapplied)
+check(Wow.macros[Wow.actionBar[13].id].body == "/cast Fireball",
+    "the reused macro still holds the template's body")
+
+-- A full character pool is a refusal with a reason, not a fallback into the
+-- account pool: an account macro would show up on every character on the
+-- account. The slot stays empty and the rest of the run still lands.
+local macrosBefore = countMacros()
+Wow.actionBar[13] = nil
+-- The alt's macro is gone (deleted since the last run) and its character pool is
+-- full: there is nowhere to put the template's macro back.
+Wow.macros = { [1] = { name = "Food", icon = 1, body = "/use Hearthstone" } }
+Wow.macroCounts = { 1, 30 }
+local macrosWhenFull = countMacros()
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+local fullPool = Wow.output()
+check(fullPool:find("no character macro slots left (30/30)", 1, true),
+    "a full character macro pool is reported as such", fullPool)
+check(fullPool:find("its macro is missing here", 1, true),
+    "the slot reports the missing macro, not a generic failure", fullPool)
+check(Wow.actionBar[13] == nil, "the macro slot is left empty")
+check(countMacros() == macrosWhenFull,
+    "nothing is written into the shared account pool", countMacros())
+check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
+    "the rest of the run still lands", Wow.actionBar[1] and Wow.actionBar[1].id)
+
+Wow.macros[121] = { name = "Burst", icon = 133, body = "/cast Fireball" }
+Wow.macroCounts = { 1, 1 }
+
+-- Refusals happen before the first write, so a rejected run changes nothing.
+Wow.inCombat = true
+Wow.actionBar[1] = { type = "spell", id = 8940 }
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+check(Wow.output():find("apply refused: in combat", 1, true),
+    "apply refuses in combat", Wow.output())
+check(Wow.actionBar[1].id == 8940, "a refused apply leaves the bars alone")
+Wow.inCombat = false
+
+Wow.cursor = { kind = "spell", id = 133 }
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+check(Wow.output():find("something is on the cursor", 1, true),
+    "apply refuses while something is on the cursor", Wow.output())
+check(Wow.actionBar[1].id == 8940, "a cursor refusal leaves the bars alone")
+Wow.cursor = nil
+
+-- A secret slot is a read the addon must not arithmetic on, and a bar it cannot
+-- read is a bar it must not rewrite.
+local originalIsSecret = _G.issecretvalue
+_G.issecretvalue = function(value)
+    return value == Wow.secret
+end
+Wow.secretActionFields = true
+Wow.clearMessages()
+ns.HandleCommand("sync apply")
+check(Wow.output():find("slot(s) came back secret", 1, true),
+    "apply refuses a bar it cannot read", Wow.output())
+check(Wow.actionBar[1].id == 8940, "a secret-bar refusal leaves the bars alone")
+Wow.secretActionFields = false
+_G.issecretvalue = originalIsSecret
+
+-- Following is opt-in per character, and the owner never follows itself.
+Wow.clearMessages()
+ns.HandleCommand("sync follow")
+check(Wow.output():find("applies the HUNTER template on login", 1, true),
+    "an alt can opt in to the template", Wow.output())
+check(ns.db.sync.follow["Alt-TestRealm"] == true, "the opt-in is stored per character")
+
+Wow.actionBar = { [1] = { type = "spell", id = 8940 } }
+Wow.clearMessages()
+Wow.fire("PLAYER_ENTERING_WORLD")
+check(#Wow.timers > 0, "a following character schedules the login apply", #Wow.timers)
+Wow.runTimers()
+check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
+    "the login apply lands the template", Wow.actionBar[1] and Wow.actionBar[1].id)
+
+Wow.playerName = "Tester"
+Wow.clearMessages()
+ns.HandleCommand("sync follow")
+check(Wow.output():find("owns the HUNTER template", 1, true),
+    "the owner does not follow its own template", Wow.output())
+check(ns.db.sync.follow["Tester-TestRealm"] == nil, "the owner is never marked as following")
+
+--------------------------------------------------------------------------
 -- Alt sync: interrupt roles
 --
 -- Cross-class alignment starts with one role and no layout: the job now is to
 -- record where each class puts its interrupt, so a layout can be chosen later
 -- from data instead of taste.
 --------------------------------------------------------------------------
-
 local ns = freshLoad()
 Wow.playerName = "Tester"
 Wow.playerClass = "HUNTER"

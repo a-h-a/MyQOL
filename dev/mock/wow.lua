@@ -42,6 +42,12 @@ local Wow = {
     macros = {},
     inCombat = false,
     cursorItem = nil,
+    -- What the mouse is dragging: { kind = "spell"|"macro"|"item"|"action", id }.
+    -- The real client reports it through GetCursorInfo and takes it from there
+    -- into a bar slot, so the mock has to move it too or an apply would look
+    -- like it worked while writing nothing.
+    cursor = nil,
+    itemCounts = {},             -- itemID -> how many the character carries
     playerLevel = 80,
     specIndex = 1,
     specName = "Beast Mastery",
@@ -449,12 +455,45 @@ function Wow.install()
         IsInterruptAction = function(slot)
             return Wow.interruptSlots[slot] == true
         end,
-        PutActionInSlot = function() end,
+        PutActionInSlot = function(slot)
+            return _G.PlaceAction(slot)
+        end,
     }
 
-    _G.PlaceAction = function() end
+    -- The write path, modelled on the cursor: a pickup puts something on the
+    -- cursor, a place consumes it. Picking up from a bar empties that slot,
+    -- exactly as the client does, which is why clearing is PickupAction plus
+    -- ClearCursor rather than a setter.
+    _G.GetCursorInfo = function()
+        if not Wow.cursor then
+            return nil
+        end
+        return Wow.cursor.kind, Wow.cursor.id
+    end
+
+    _G.ClearCursor = function()
+        Wow.cursor = nil
+    end
+
+    _G.PickupAction = function(slot)
+        local entry = Wow.actionBar[slot]
+        Wow.actionBar[slot] = nil
+        Wow.cursor = entry and { kind = entry.type, id = entry.id, subType = entry.subType } or nil
+    end
+
+    _G.PlaceAction = function(slot)
+        local cursor = Wow.cursor
+        if not cursor or slot < 1 or slot > 72 then
+            return
+        end
+        Wow.actionBar[slot] = { type = cursor.kind, id = cursor.id, subType = cursor.subType }
+        Wow.cursor = nil
+    end
+
     _G.C_Spell = {
-        PickupSpell = function() end,
+        PickupSpell = function(spellID)
+            Wow.cursor = { kind = "spell", id = spellID }
+        end,
         GetSpellInfo = function(spellID)
             local spell = Wow.spells[spellID]
             return {
@@ -487,8 +526,22 @@ function Wow.install()
             }
         end,
     }
-    _G.PickupMacro = function() end
-    _G.C_Item = { PickupItem = function() end }
+    _G.PickupMacro = function(index)
+        if Wow.macros[index] then
+            Wow.cursor = { kind = "macro", id = index }
+        end
+    end
+
+    _G.C_Item = {
+        PickupItem = function(itemID)
+            if (Wow.itemCounts[itemID] or 0) > 0 then
+                Wow.cursor = { kind = "item", id = itemID }
+            end
+        end,
+        GetItemCount = function(itemID)
+            return Wow.itemCounts[itemID] or 0
+        end,
+    }
     _G.C_SpellBook = {
         IsSpellKnownOrInSpellBook = function(spellID)
             return Wow.knownSpells[spellID] ~= false, spellID
@@ -522,6 +575,39 @@ function Wow.install()
             return nil
         end
         return macro.name, macro.icon, macro.body, macro.isCharacter
+    end
+
+    -- Creation takes the name (as Blizzard's own macro popup passes it) and
+    -- leaves the body empty; EditMacro() fills name and body in afterwards, so
+    -- the addon's "create then write" sequence is what the mock exercises.
+    _G.CreateMacro = function(name, icon, sticky, isCharacter)
+        local pool = isCharacter and 2 or 1
+        local base = isCharacter and Constants.MacroConsts.MAX_ACCOUNT_MACROS or 0
+        local cap = isCharacter and Constants.MacroConsts.MAX_CHARACTER_MACROS
+            or Constants.MacroConsts.MAX_ACCOUNT_MACROS
+        if Wow.macroCounts[pool] >= cap then
+            return nil
+        end
+
+        local index = base + 1
+        while Wow.macros[index] do
+            index = index + 1
+        end
+
+        Wow.macros[index] = { name = name or "", icon = icon, body = "", isCharacter = isCharacter }
+        Wow.macroCounts[pool] = Wow.macroCounts[pool] + 1
+        return index
+    end
+
+    _G.EditMacro = function(index, name, icon, body)
+        local macro = Wow.macros[index]
+        if not macro then
+            return nil
+        end
+        macro.name = name or macro.name
+        macro.icon = icon or macro.icon
+        macro.body = body or macro.body
+        return index
     end
 
     _G.InCombatLockdown = function()
