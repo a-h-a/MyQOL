@@ -1307,7 +1307,25 @@ local function ExplainNoPickup(action)
     return "the client would not pick it up"
 end
 
+-- Items are the one kind of slot a template must not enforce. A row can be
+-- half abilities and half consumables (a healthstone beside the rotation), and
+-- the item a template holds is level- and stock-dependent: clearing the alt's
+-- slot because *this* character's item is unavailable would delete the alt's own
+-- potion in the name of one it cannot have. So an item slot is left exactly as it
+-- was, and the report says so.
+local function ItemMissing(action)
+    if action.type ~= "item" then
+        return false
+    end
+    local ok, count = Call(C_Item.GetItemCount, action.id)
+    return ok and (tonumber(count) or 0) < 1
+end
+
 local function PlaceInto(slot, action, macroMap)
+    if ItemMissing(action) then
+        return false, "not in the bags", true
+    end
+
     ClearSlot(slot)
 
     local ok, reason = PickUp(action, macroMap)
@@ -1331,11 +1349,12 @@ local function PlaceInto(slot, action, macroMap)
 end
 
 local function RunPlace(report, op, macroMap)
-    local ok, reason = PlaceInto(op.slot, op.want, macroMap)
+    local ok, reason, kept = PlaceInto(op.slot, op.want, macroMap)
     if not ok then
         report.skipped = report.skipped + 1
-        report.lines[#report.lines + 1] = ("  %2d: |cffffaa00skipped|r %s (%s)"):format(
-            op.slot, DescribeAction(op.want), tostring(reason))
+        report.lines[#report.lines + 1] = ("  %2d: |cffffaa00skipped|r %s (%s)%s"):format(
+            op.slot, DescribeAction(op.want), tostring(reason),
+            kept and ", left the alt's own action here" or "")
         return
     end
 

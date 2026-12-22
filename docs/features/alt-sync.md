@@ -215,7 +215,9 @@ makes the *position* the deliverable, and rules out the obvious conveniences:
   tidy up, it is the layout.
 - **A hole in the template is an instruction to clear.** If the template has
   nothing on slot 7, the alt's slot 7 is emptied, otherwise a leftover ability
-  sits exactly where muscle memory expects nothing.
+  sits exactly where muscle memory expects nothing. The one exception is an item
+  the template holds and the alt cannot: that slot is left exactly as it was,
+  because the alt's own consumable is not the wrong thing to have there.
 - **Macro identity is content, not index.** The same macro sits at different
   indices on different characters (account pool 1–120, character pool 121+), so
   a slot whose macro has the same name and body is left alone, and one whose
@@ -261,7 +263,7 @@ Skip reasons are deliberate and separate from failures:
 
 | Skipped | Why |
 | --- | --- |
-| `not in the bags` | the template's item is character-specific; an alt without it keeps the slot empty |
+| `not in the bags` | the template's item is character-specific; the alt's slot is left exactly as it was, never cleared in the name of an item this character cannot have |
 | `not in this character's spellbook` | the template holds an ability this character does not have — a racial of the template's race, or another class's spell. The spellbook is consulted only to word the failure, never to predict it (see the live note below) |
 | `<type> actions are not synced yet` | companions and pet actions have no pickup path in addon code, so they cannot be reproduced; the slot is left empty rather than wrong |
 | macro `not written` | no macro slot left, or the client refused the write |

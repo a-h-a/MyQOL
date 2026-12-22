@@ -1441,11 +1441,12 @@ check(record and record.macros and #record.macros == 1
     "the template carries the macro its bars use")
 
 -- The alt: one ability in the wrong place, a defenceless slot 2, no macro of its
--- own and an empty bag for the template's item.
+-- own, its own consumable where the template wants one it does not carry.
 Wow.playerName = "Alt"
 Wow.actionBar = {
     [1] = { type = "spell", id = 8940 },
     [2] = { type = "item", id = 5512 },
+    [20] = { type = "item", id = 5512 },
     [40] = { type = "item", id = 5512 },
 }
 Wow.macros = { [1] = { name = "Food", icon = 1, body = "/use Hearthstone" } }
@@ -1459,7 +1460,11 @@ check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
 check(Wow.actionBar[2] == nil, "apply clears a slot the template leaves empty")
 check(Wow.actionBar[3] and Wow.actionBar[3].id == 15407,
     "apply keeps the rest of the layout in place", Wow.actionBar[3] and Wow.actionBar[3].id)
-check(Wow.actionBar[20] == nil, "an item the alt does not carry leaves the slot empty")
+check(Wow.actionBar[20] and Wow.actionBar[20].id == 5512,
+    "an item the alt does not carry leaves the alt's own item untouched",
+    Wow.actionBar[20] and Wow.actionBar[20].id)
+check(applied:find("left the alt's own action here", 1, true),
+    "the report says the item slot was kept, not failed", applied)
 check(Wow.actionBar[31] == nil, "an action type that cannot be reproduced is skipped")
 check(Wow.actionBar[40] and Wow.actionBar[40].id == 5512,
     "bars past the third are never touched")
