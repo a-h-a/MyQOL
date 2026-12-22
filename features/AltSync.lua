@@ -1836,6 +1836,71 @@ end
 -- Which rows a template covers. Asked for in bar numbers, because that is what
 -- Edit Mode shows and what the player is looking at; stored as action pages,
 -- because that is what the client answers.
+-- What a bar actually holds. The point is to stop asking the player which rows
+-- they use: Edit Mode's checkboxes say what is *shown*, not what is fought on. An
+-- empty row is unused, a row of spells and macros is muscle memory, and a row of
+-- potions, flasks and mounts is per character by nature.
+local function BarContents(page)
+    local perBar = PerBar()
+    local first = (page - 1) * perBar + 1
+    local counts = { filled = 0, spells = 0, macros = 0, items = 0, other = 0 }
+
+    for slot = first, first + perBar - 1 do
+        local action = ReadSlotAction(slot)
+        if action then
+            counts.filled = counts.filled + 1
+            if action.type == "spell" then
+                counts.spells = counts.spells + 1
+            elseif action.type == "macro" then
+                counts.macros = counts.macros + 1
+            elseif action.type == "item" then
+                counts.items = counts.items + 1
+            else
+                -- companions, mounts, flyouts: placeable only through a pickup the
+                -- client does not expose, and per character besides
+                counts.other = counts.other + 1
+            end
+        end
+    end
+
+    return counts
+end
+
+local function BarVerdict(counts)
+    if counts.filled == 0 then
+        return "empty, nothing to sync"
+    end
+    if counts.items + counts.other == 0 then
+        return "sync"
+    end
+    if counts.spells + counts.macros == 0 then
+        return "consumables, leave per character"
+    end
+    return "mixed, review"
+end
+
+local function DescribeBars()
+    local rows, suggested = {}, {}
+
+    for index, bar in ipairs(BARS) do
+        local counts = BarContents(bar.page)
+        local first = (bar.page - 1) * PerBar() + 1
+        local verdict = BarVerdict(counts)
+
+        rows[#rows + 1] = ("  %d %-14s %3d-%-3d %2d filled (%d spell, %d macro, %d item, %d other) -> %s"):format(
+            index, bar.name, first, first + PerBar() - 1, counts.filled,
+            counts.spells, counts.macros, counts.items, counts.other, verdict)
+
+        -- Suggested set: what a template can actually reproduce and what carries
+        -- the muscle memory. Consumables and empty rows are left out.
+        if verdict == "sync" or verdict == "mixed, review" then
+            suggested[#suggested + 1] = tostring(index)
+        end
+    end
+
+    return rows, suggested
+end
+
 local function SetBars(rest)
     local db = Db()
     if not db then
@@ -1846,10 +1911,15 @@ local function SetBars(rest)
     if type(rest) ~= "string" or rest:match("^%s*$") then
         ns:Print(("bars synced: %s (%d slot(s))"):format(
             PageList(SyncedPages()), #SyncedSlotList()))
-        ns:Print(("  bars 1-%d: /mq sync bars 1 2 3"):format(#BARS))
-        for index, bar in ipairs(BARS) do
-            ns:Print(("    %d - %s (slots %d-%d)"):format(
-                index, bar.name, (bar.page - 1) * PerBar() + 1, bar.page * PerBar()))
+
+        local rows, suggested = DescribeBars()
+        for _, row in ipairs(rows) do
+            ns:Print(row)
+        end
+
+        if #suggested > 0 then
+            ns:Print(("  what the bars hold suggests: /mq sync bars %s"):format(
+                table.concat(suggested, " ")))
         end
         return
     end

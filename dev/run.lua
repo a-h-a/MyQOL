@@ -1333,6 +1333,9 @@ Wow.actionBar = {
     [1] = { type = "spell", id = 133 },
     [62] = { type = "spell", id = 8092 },
     [30] = { type = "spell", id = 589 },
+    -- A consumables row, which is what bars past the combat ones look like.
+    [49] = { type = "item", id = 5512 },
+    [50] = { type = "summonmount", id = 268435455 },
 }
 Wow.fire("ADDON_LOADED", "MyQol")
 Wow.fire("PLAYER_LOGIN")
@@ -1342,8 +1345,16 @@ ns.HandleCommand("sync bars")
 local barsOut = Wow.output()
 check(barsOut:find("bars synced: Action Bar 1, Action Bar 2, Action Bar 3 (36 slot(s))", 1, true),
     "the default covers the three combat rows", barsOut)
-check(barsOut:find("2 - Action Bar 2 (slots 61-72)", 1, true),
+check(barsOut:find("2 Action Bar 2", 1, true) and barsOut:find("61-72", 1, true),
     "the listing names the slots each row answers to", barsOut)
+
+-- The point of the listing: what a row holds decides whether it belongs in a
+-- template, and Edit Mode's checkboxes cannot answer that.
+check(barsOut:find("3 Action Bar 3", 1, true)
+    and barsOut:find("consumables, leave per character", 1, true),
+    "a row of items and mounts is called consumables", barsOut)
+check(barsOut:find("what the bars hold suggests: /mq sync bars 1 2 5", 1, true),
+    "the suggestion leaves the consumables row out", barsOut)
 
 ns.HandleCommand("sync template")
 local scoped = ns.db.sync.templates["HUNTER"][1]

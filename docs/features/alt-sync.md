@@ -58,6 +58,14 @@ these pages:
 The default set is Action Bars 1, 2 and 3 — the three rows the owner fights on —
 stored as pages `{1, 6, 5}`. `/mq sync bars` shows and changes it, in bar numbers.
 
+**Which rows belong in a template is answered by contents, not by a checkbox.**
+Edit Mode only says what is *shown*; a row of combat abilities and one of potions
+look identical to that panel. So `/mq sync bars` classifies every bar from what the
+client reports in it: `sync` for spells and macros, `consumables, leave per
+character` for items and mounts, `empty` for nothing, `mixed, review` for a bit of
+both — and prints the suggested command line. The counts are per bar and never
+inferred from Edit Mode.
+
 What is *not* in the default set is where character-specific things live —
 consumables and flasks (level- and stock-dependent), hearthstones, profession
 tools, quest items — so copying them to an alt would be wrong by design, not
@@ -194,7 +202,7 @@ these two options gets picked:
 | `/mq sync follow` | toggle applying the template automatically on login |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers |
-| `/mq sync bars` | which bars a template covers: shows the set, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
+| `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 
 ## Positions are the product
 
