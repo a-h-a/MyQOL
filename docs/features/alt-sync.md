@@ -522,6 +522,16 @@ client reports **1 saved** loadout. The import-string storage does not depend on
 that number: it stands on the fact that the alt never had the loadout, and that
 loadout names are per character.
 
+The spec ID now comes from the client's own helper, `PlayerUtil.GetCurrentSpecID()`
+(`Blizzard_SharedXML/UnitUtil.lua:36`), which is
+`C_SpecializationInfo.GetSpecializationInfo(C_SpecializationInfo.GetSpecialization())`
+— the same number with no index to get wrong. `GetSpecializationInfo` stays as
+the fallback for a client that does not expose `PlayerUtil`, and `/mq sync
+loadouts` prints both numbers when they disagree. `C_ClassTalents.GetActiveSpecID`
+is not an API in 12.1.7 (no hit anywhere in the source), and
+`GetConfigIDsBySpecID(PlayerUtil.GetCurrentSpecID())` is exactly the pair the
+loadout list uses.
+
 ### Verified in game, and not
 
 Verified on a live client (12.1.7, priest template character and one alt of the

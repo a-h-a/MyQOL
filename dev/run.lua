@@ -1906,6 +1906,31 @@ check(unlisted:find("no set stored yet for: Dungeon, Raid", 1, true),
 Wow.talents.activeConfigID = 7
 Wow.talents.configInfo[99] = nil
 
+-- The spec ID is asked for the way the client's own code asks for it. PlayerUtil
+-- is a Blizzard helper rather than an API namespace, so a client that does not
+-- expose it must not leave the loadout list empty: the fallback answers too.
+local savedPlayerUtil = _G.PlayerUtil
+_G.PlayerUtil = nil
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local fallback = Wow.output()
+check(fallback:find("2. Raid [9]", 1, true)
+    and fallback:find("1 of 2 saved loadout(s) keep their own bars", 1, true),
+    "loadouts answers without PlayerUtil, from GetSpecializationInfo", fallback)
+_G.PlayerUtil = savedPlayerUtil
+
+-- Two sources, two numbers. The list is asked with the PlayerUtil one and the
+-- disagreement is printed: a wrong spec ID answers "0 saved" with no other sign
+-- of failure, which is exactly how an icon fileID once got in here.
+Wow.specIDOverride = 136207
+Wow.clearMessages()
+ns.HandleCommand("sync loadouts")
+local disagreed = Wow.output()
+check(disagreed:find("gives two spec IDs: 136207", 1, true)
+    and disagreed:find("and 253 (GetSpecializationInfo)", 1, true),
+    "loadouts prints both spec IDs when the client disagrees", disagreed)
+Wow.specIDOverride = nil
+
 ns.HandleCommand("sync save")
 check(Wow.output():find('loadout "Dungeon" (shared bars)', 1, true),
     "save names the loadout it captured", Wow.output())

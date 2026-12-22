@@ -62,6 +62,9 @@ local Wow = {
     specIndex = 1,
     specName = "Beast Mastery",
     specID = 253,
+    -- What PlayerUtil.GetCurrentSpecID answers when it disagrees with the spec
+    -- API: the two sources exist so the addon can print the difference.
+    specIDOverride = nil,
     loadedAddons = {},
     -- What the client lists as installed: C_AddOns.GetAddOnName walks this, which
     -- is how the bar-holding-addon guard finds forks it does not know by name.
@@ -687,6 +690,18 @@ function Wow.install()
         end
         return Wow.specID, Wow.specName, nil, 999, "DAMAGER"
     end
+
+    -- The client's own helper (Blizzard_SharedXML/UnitUtil.lua): the spec ID with
+    -- no index to get wrong. `specIDOverride` models the two answers disagreeing;
+    -- `nil` as the whole table models a client that does not expose PlayerUtil.
+    _G.PlayerUtil = {
+        GetCurrentSpecID = function()
+            if Wow.specInfoUnavailable then
+                return nil
+            end
+            return Wow.specIDOverride or Wow.specID
+        end,
+    }
 
     _G.C_ClassTalents = {
         CanEditTalents = function()

@@ -151,6 +151,24 @@ local function SpecInfo(index)
     return specID, name
 end
 
+-- The spec ID, asked for the way the client's own code asks for it.
+--
+-- `PlayerUtil.GetCurrentSpecID()` (Blizzard_SharedXML/UnitUtil.lua:36) is
+-- `C_SpecializationInfo.GetSpecializationInfo(C_SpecializationInfo.GetSpecialization())`:
+-- the same number `SpecInfo` returns, with no index to get wrong. That matters
+-- because an index mixup is not hypothetical here — the first version read the
+-- fourth return value and filed an icon fileID as a spec ID, which quietly made
+-- every loadout question answer "0 saved". `SpecInfo` stays as the fallback for a
+-- client that does not expose PlayerUtil, and callers that would act on the ID
+-- can compare the two (see `/mq sync loadouts`).
+local function CurrentSpecID(index)
+    local ok, specID = Call(PlayerUtil and PlayerUtil.GetCurrentSpecID)
+    if ok and not Util.IsSecret(specID) and type(specID) == "number" and specID > 0 then
+        return specID
+    end
+    return (SpecInfo(index or CurrentSpec()))
+end
+
 -- Two kinds of addon own the same slots this feature writes:
 --
 --   * a loadout manager with bars per talent loadout (TalentLoadoutManager and
@@ -323,7 +341,7 @@ local function ActiveLoadout()
         return nil
     end
 
-    local specID = SpecInfo(CurrentSpec())
+    local specID = CurrentSpecID()
     local liveString = ImportStringOf(configID)
     local ownerID = specID and OwningLoadout(specID, liveString) or nil
     if ownerID then
@@ -1137,7 +1155,7 @@ function Sync:Capture(source)
 
     -- Logout answers 0 for the spec, so the remembered ID covers that case and
     -- a live read is remembered for the next logout.
-    local liveSpecID = SpecInfo(specIndex)
+    local liveSpecID = CurrentSpecID(specIndex)
     if liveSpecID then
         RememberSpecID(classFile, specIndex, liveSpecID)
     end
@@ -1281,7 +1299,7 @@ end
 local function RememberCurrentSpec()
     local classFile = ClassFile()
     local specIndex = CurrentSpec()
-    local specID = SpecInfo(specIndex)
+    local specID = CurrentSpecID(specIndex)
     if classFile and specIndex and specID then
         RememberSpecID(classFile, specIndex, specID)
     end
@@ -2612,6 +2630,16 @@ function Sync:Loadouts()
     if not specIndex then
         ns:Print("cannot identify this character's spec")
         return
+    end
+
+    -- Two ways to the same number, printed when they disagree: every loadout
+    -- question below is asked with it, and the wrong ID answers "0 saved" without
+    -- any sign of failure. That is exactly how an icon fileID once got here.
+    local directID = specID
+    specID = CurrentSpecID(specIndex) or specID
+    if directID and specID and directID ~= specID then
+        ns:Print(("  |cffffaa00the client gives two spec IDs: %s (PlayerUtil.GetCurrentSpecID) and %s (GetSpecializationInfo); the first is used|r"):format(
+            DescribeSpecID(specID), DescribeSpecID(directID)))
     end
 
     local idsOk, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
