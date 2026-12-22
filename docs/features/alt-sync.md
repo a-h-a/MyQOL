@@ -509,6 +509,33 @@ What that run settled:
   one account macro on a bar-1 slot of the template character and applying is the
   test for that path.
 
+### Apply, second live run: the macro path (2026-12-22, 12:39)
+
+The template now holds one macro on slot 53 (`MixPet`, character pool index 17),
+so the same apply exercises the half that had never run. Diff said
+`19 to place, 3 to clear, 11 already match`; the run reported
+**`15 placed, 3 cleared, 4 skipped, 0 landed wrong`** and
+**`1 macro(s): 0 created, 1 reused`**.
+
+- **`PickupMacro` works and reuse works.** The alt already had a character macro
+  with the same name *and* body, so the template's index 17 was remapped onto the
+  alt's index instead of creating a second copy. That is the branch that protects
+  against the 120 + 30 pool leaking one macro per apply.
+- **`CreateMacro` / `EditMacro` are still unverified**: `0 created` means the
+  creation branch did not run. Deleting the alt's `MixPet` and applying again is
+  the test, and it should report `1 created`.
+- **The four item slots skip, as designed.** `258138`, `241305`, `44606`, `45057`
+  are `not in the bags` on the alt, and its own actions stayed in 54, 55, 57, 58.
+  Those four lines will therefore reappear on every diff for this character: the
+  template's positions are unreachable there.
+- **A template spell replaced the alt's mount.** Slot 60 held `summonmount
+  268435455` and now holds spell `1706`: position wins, which is the point, but it
+  means anything worth keeping must not live inside the synced rows. Bar 3 ends at
+  slot 60, so a mount parked there is inside the set.
+- Slots 63, 66 and 67 (`17`, `205364`, `9484`) placed again although the spellbook
+  checks reject them, consistent with the first run: the checks word failures,
+  they do not predict them.
+
 ### Loadouts, first live read (2026-12-22)
 
 `/mq sync loadouts` on the priest template (spec 3, Shadow) answered:
