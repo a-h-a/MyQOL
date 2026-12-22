@@ -563,9 +563,17 @@ loadout that owns a bar set. Nothing is broken, but there are two lessons:
   `C_ClassTalents.GetLastSelectedSavedConfigID(specID)` is the saved loadout the
   talent UI had selected (`Blizzard_ClassTalentsFrame.lua:254`). Saving a loadout
   creates a copy; it does not make the copy the running config until it is
-  loaded. The report now prints every loadout's config ID, marks `(active)` and
-  `(selected)` separately, and ends with both answers, so the next read settles
-  which set the character is really on.
+  loaded. The report prints every loadout's config ID, marks `(active)` and
+  `(selected)` separately, and ends with both answers.
+- **Confirmed live: the running config is nobody's loadout.** The read after a
+  `/reload` was `1. M+ [66153726] (selected)`, `2. TalentLoadoutManager
+  [51286126]`, `active now: config 25754 "Shadow" (active config, not a saved
+  loadout)`. Three different configs: saving a loadout makes a copy, the UI
+  selects the copy, and the character keeps running the base working config. So
+  `(selected)` and `(active)` must never be treated as the same thing, and the
+  tail of the report no longer tells the player to "activate each loadout and
+  save once per set" when none of them is running — that asks for a difference
+  the client cannot show.
 - **A loadout saved from the current bars reported "own bars" too.** The owner
   saved the live set as a new loadout ("M+") and both saved loadouts read
   `usesSharedActionBars = false`, which suggests private sets are the default in

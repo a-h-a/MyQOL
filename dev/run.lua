@@ -1862,8 +1862,12 @@ Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local unlisted = Wow.output()
 check(unlisted:find("active now: config 99", 1, true)
-    and unlisted:find("active config, not a saved loadout", 1, true),
+    and unlisted:find("active config, not a saved loadout", 1, true)
+    and unlisted:find("not in the list above", 1, true),
     "an active config outside the saved list is named", unlisted)
+check(unlisted:find("the running config is none of them", 1, true),
+    "the tail does not ask for a per-loadout capture the running config cannot show",
+    unlisted)
 Wow.talents.activeConfigID = 7
 Wow.talents.configInfo[99] = nil
 

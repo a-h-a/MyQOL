@@ -2370,18 +2370,22 @@ function Sync:Loadouts()
     ns:Print(("  selected saved loadout: %s"):format(
         selectedID and ("config %d"):format(selectedID) or "|cffffaa00none|r"))
 
-    if ownBars > 0 then
-        ns:Print(("  %d of %d saved loadout(s) keep their own bars; a capture covers one set, so activate each of those and save once per set"):format(
+    -- The running config is usually *not* one of these: saving a loadout makes a
+    -- copy, and the copy only becomes the running config when it is loaded and
+    -- the talents actually differ (an identical loadout answers
+    -- Enum.LoadConfigResult.NoChangesNecessary and commits nothing). Saying
+    -- "activate each of those" in that state would send the player hunting for a
+    -- difference that cannot appear, so the two cases are worded apart.
+    local onSavedLoadout = type(active) == "table" and active.savedLoadout == true
+    if ownBars > 0 and onSavedLoadout then
+        ns:Print(("  %d of %d saved loadout(s) keep their own bars, and one of them is running; a capture covers the live set only, so switch and save once per set"):format(
+            ownBars, #configIDs))
+    elseif ownBars > 0 then
+        ns:Print(("  %d of %d saved loadout(s) keep their own bars, but the running config is none of them; a capture records whichever set is live, and /mq sync slots prints its signature"):format(
             ownBars, #configIDs))
     else
         ns:Print(("  every saved loadout shares the spec's one bar set (%d shared); nothing to capture twice"):format(
             sharedBars))
-    end
-
-    -- Otherwise the state is easy to misread: the list shows an own-bar loadout
-    -- while the bars on screen are the spec's shared set.
-    if type(active) == "table" and active.savedLoadout == false then
-        ns:Print("  you are not on a saved loadout now: the bars on screen belong to the active config, not to one of these")
     end
 end
 
