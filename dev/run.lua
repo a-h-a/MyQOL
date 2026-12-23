@@ -1996,6 +1996,16 @@ check(edited:find("2. Raid [9] |cff66ccff(active)|r - |cffffaa00own bars|r, tale
 check(edited:find('a capture now would file this under: set "raid" (named by the talent UI selection)', 1, true),
     "the set answer says which signal named it", edited)
 
+-- The stamp says how the set was named, as provenance: which loadout the talent
+-- UI has selected *now* is a live answer, and a stored record cannot claim it.
+ns.HandleCommand("sync save")
+Wow.clearMessages()
+ns.HandleCommand("sync show")
+check(Wow.output():find('loadout "Raid" (own bars), via the talent UI selection', 1, true),
+    "a stored record says how its set was named when it was captured", Wow.output())
+check(not Wow.output():find("(stale)", 1, true),
+    "an older set is not called stale: only the live set can be behind", Wow.output())
+
 -- And a capture files under that loadout instead of inventing a third set for an
 -- edit the player made on top of it.
 ns.HandleCommand("sync save")

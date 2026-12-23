@@ -133,8 +133,9 @@ so two signals are asked, in this order:
 - **the talent UI's selection** (`C_ClassTalents.GetLastSelectedSavedConfigID`)
   names the set, because it is what the client itself acts on: on login it loads
   that loadout, and it survives talent edits made after applying it. The stamp
-  records `bySelection` so the label reads `(own bars), selected in the talent UI`
-  instead of claiming a talent match;
+  records `bySelection`, and the label reads `(own bars), via the talent UI
+  selection` — provenance, because a stored record cannot claim which loadout the
+  UI has selected now;
 - **the talents** (`C_Traits.GenerateImportString`), because an applied loadout
   *should* serialize to the live string. This is the fallback, and the primary
   answer only when there is no selection;
@@ -200,8 +201,10 @@ can be relabelled. Logout alone is not enough: bars are per spec, and only the
 active spec is readable, so a character that never logs out in its off-spec would
 keep a stale template for it. Similarly only the active *loadout* is readable, so
 a set is filled while it runs — on the template character, activate the loadout,
-and the capture files it under that loadout's name. A set whose `capturedAt` is
-older than the newest set of its spec is reported as stale by `/mq sync show`.
+and the capture files it under that loadout's name. Age is printed per set and
+nothing is called stale: only the live set's bars can be compared with what was
+stored, so a set that has not been captured recently says nothing about whether it
+is behind.
 
 The accepted trade-off: an experimental layout becomes the template. `undo` on
 the template side is one revision deep (`MyQolDB.sync.previous`), and `diff`
@@ -353,7 +356,7 @@ these two options gets picked:
 | `/mq sync probe` | read-only report, described below |
 | `/mq sync template` | make this character the template for its class, and capture immediately |
 | `/mq sync save` | capture the active spec now (claims an unowned class, refuses an owned one) |
-| `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, stale marker |
+| `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, and the loadout each was captured on |
 | `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
 | `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
 | `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
@@ -1010,3 +1013,30 @@ patch: whether `GenerateImportString` of a saved config can ever equal the live
 one. If it never can, the talent comparison is only useful for spotting that the
 live talents match *no* saved loadout, which is what `talents differ` on every
 line then means.
+
+### Seventh read (2026-12-23, 12:14-12:16) — both sets, and two labels that lied
+
+Loading `M+` in the talent UI swapped the talents for real (`You have unlearned
+[Purify Disease]`, `You have learned a new spell: [Dominate Mind]`), the capture
+followed the selection (`loadout "M+" (own bars), selected in the talent UI, filed
+under set "M+"`), and `show` then held both sets:
+
+```
+spec 3 (ID 258), set "M+":   30 slots sig 6ceca0d1, 1 macro(s), talents 105 chars, loadout "M+" (own bars), selected in the talent UI, captured just now
+spec 3 (ID 258), set "Raid": 30 slots sig 6ceca0d1, 1 macro(s), talents 105 chars, loadout "Raid" (own bars), selected in the talent UI, captured 1m ago (stale)
+```
+
+Two sets with the same signature is correct here: `M+` and `Raid` keep their own
+bars and those bars hold the same actions — only the talents differ, which is why
+the strict "same layout" rule (pages, slots, macros **and** talents) kept them
+apart. Two labels in that output were wrong, though:
+
+- `(stale)` was pure age — "older than the newest set of this spec". With one set
+  per spec that marked a spec that had not been captured since the last change;
+  with several sets it marks every set but the most recent one, which is normal
+  play, not a fault. Only the live set's bars can be compared with what was
+  stored, so the marker is gone and `captured 1m ago` carries the fact.
+- `selected in the talent UI` read as present tense on a stored record: the `Raid`
+  line claimed a selection that had moved to `M+` a minute later. It is now
+  `via the talent UI selection`, which says how the set was named when it was
+  captured — the one thing a stored stamp can honestly claim.

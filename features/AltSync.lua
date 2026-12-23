@@ -466,9 +466,10 @@ local function DescribeLoadout(loadout)
     end
     local bars = loadout.sharedBars and " (shared bars)" or " (own bars)"
     if loadout.bySelection then
-        -- Named by the talent UI's selection rather than by the talents, so the
-        -- reader knows which of the two answers this line stands on.
-        return name .. bars .. ", selected in the talent UI"
+        -- Named by the talent UI's selection rather than by the talents, worded as
+        -- provenance: a stored record says how it was named when it was captured,
+        -- not which loadout is selected now.
+        return name .. bars .. ", via the talent UI selection"
     end
     return name .. bars
 
@@ -2399,34 +2400,23 @@ function Sync:Show()
 
     -- Staleness is per set list, not per class: the other spec's captures say
     -- nothing about whether this spec's set is behind.
-    local function Newest(sets)
-        local newest = 0
-        for _, record in pairs(sets) do
-            newest = math.max(newest, record.capturedAt or 0)
-        end
-        return newest
-    end
-
-    local function PrintSet(specIndex, sets, key, newest)
+    local function PrintSet(specIndex, sets, key)
         local record = sets[key]
-        local stale = (record.capturedAt or 0) < newest
         -- A record written before the signature existed shows "-" rather than
         -- a nil that reads like a bug; the next capture fills it in.
         local signature = record.signature or "-"
-        ns:Print(("  spec %s (ID %s), %s: %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s%s"):format(
+        ns:Print(("  spec %s (ID %s), %s: %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s"):format(
             Describe(specIndex), DescribeSpecID(record.specID), SetLabel(record, key),
             record.filled or 0, signature, #(record.macros or {}),
             record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
             DescribeLoadout(record.loadout),
-            DescribeAge(record.capturedAt),
-            stale and " |cffffaa00(stale)|r" or ""))
+            DescribeAge(record.capturedAt)))
     end
 
     for _, specIndex in ipairs(specs) do
         local sets, keys = StoredSets(db, classFile, specIndex)
-        local newest = Newest(sets)
         for _, key in ipairs(keys) do
-            PrintSet(specIndex, sets, key, newest)
+            PrintSet(specIndex, sets, key)
         end
     end
 end
