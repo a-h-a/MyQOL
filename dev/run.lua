@@ -1649,7 +1649,15 @@ check(ns.db.sync.follow["Alt-TestRealm"] == true, "the opt-in is stored per char
 
 Wow.actionBar = { [1] = { type = "spell", id = 8940 } }
 Wow.clearMessages()
-Wow.fire("PLAYER_ENTERING_WORLD")
+
+-- PLAYER_ENTERING_WORLD also fires on zoning and on a UI reload, and neither may
+-- overwrite bars the player is looking at.
+Wow.fire("PLAYER_ENTERING_WORLD", false, false)
+check(#Wow.timers == 0, "zoning does not schedule a follow apply", #Wow.timers)
+Wow.fire("PLAYER_ENTERING_WORLD", false, true)
+check(#Wow.timers == 0, "a UI reload does not schedule a follow apply", #Wow.timers)
+
+Wow.fire("PLAYER_ENTERING_WORLD", true, false)
 check(#Wow.timers > 0, "a following character schedules the login apply", #Wow.timers)
 Wow.runTimers()
 check(Wow.actionBar[1] and Wow.actionBar[1].id == 8092,
@@ -2817,6 +2825,287 @@ do
     check(Wow.output():find("no talent rows stored for: Raid", 1, true),
         "the plan names the sets that cannot be imported", Wow.output())
     check(#Wow.talents.imports == 0, "and the plan wrote nothing", #Wow.talents.imports)
+end
+
+--------------------------------------------------------------------------
+-- Alt sync: regressions from reading the code
+--
+-- Each of these was found by review rather than by a failing test. The suite
+-- pinned `db.sync.bars = {1,2,3}` before almost every sync test, which is the one
+-- bar set the legacy fallback also answers, so a broken undo looked fine. These
+-- checks use the default bar set, the real event payloads, and a reload.
+--------------------------------------------------------------------------
+
+do
+    -- Reuses the outer namespace instead of declaring one: this chunk is at Lua
+    -- 5.1's 200-local limit.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.specIndex = 1
+    Wow.inCombat = false
+    -- No loadouts and no active config: the capture is filed under the active set,
+    -- which is what setOf() reads by default.
+    Wow.talents = {
+        activeConfigID = nil, configIDs = {}, configInfo = {},
+        importString = "", importStrings = {}, serializationVersion = 2,
+    }
+    -- Slots on the default bar set: page 1 is 1-12, page 6 is 61-72, page 5 is 49-60.
+    Wow.actionBar = {
+        [1] = { type = "spell", id = 133 },
+        [61] = { type = "spell", id = 8092 },
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    -- Nothing here sets db.sync.bars: {1, 6, 5} is what a player actually has.
+    ns.HandleCommand("sync save")
+    local record = setOf(ns.db, "HUNTER", 1)
+    check(record ~= nil and type(record.pages) == "table"
+        and table.concat(record.pages, ",") == "1,6,5",
+        "the fixture captured over the default bar set",
+        record and record.pages and table.concat(record.pages, ","))
+
+    -- An alt applies it, and the snapshot carries what the restore needs.
+    Wow.playerName = "Alt"
+    Wow.actionBar = { [1] = { type = "spell", id = 8940 } }
+    Wow.clearMessages()
+    ns.HandleCommand("sync apply")
+    local snapshot = ns.db.sync.undo["Alt-TestRealm"]
+    check(snapshot ~= nil, "an apply stores what it replaced", Wow.output())
+    check(snapshot and type(snapshot.pages) == "table"
+        and table.concat(snapshot.pages, ",") == "1,6,5",
+        "the snapshot carries the pages it was read over",
+        snapshot and snapshot.pages and table.concat(snapshot.pages, ","))
+    check(snapshot and snapshot.specIndex == 1,
+        "and the spec those bars belong to", snapshot and snapshot.specIndex)
+
+    -- The player moved something after the apply. Undo restores what the apply
+    -- replaced, not what happens to be on the bars now.
+    Wow.actionBar = { [1] = { type = "spell", id = 9999 } }
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == 8940,
+        "undo works on the default bar set", Wow.actionBar[1] and Wow.actionBar[1].id)
+    check(not Wow.actionBar[61] or Wow.actionBar[61].id ~= 8092,
+        "and clears what the apply added", Wow.actionBar[61] and Wow.actionBar[61].id)
+    check(ns.db.sync.undo["Alt-TestRealm"] == nil, "a successful undo drops the snapshot")
+
+    -- A snapshot belongs to one spec: bars are per spec and the snapshot is one
+    -- deep per character.
+    Wow.actionBar = { [1] = { type = "spell", id = 8940 } }
+    ns.HandleCommand("sync apply")
+    check(ns.db.sync.undo["Alt-TestRealm"] ~= nil, "the second apply is remembered")
+    local beforeRefusal = Wow.actionBar[1] and Wow.actionBar[1].id
+    Wow.specIndex = 2
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(Wow.output():find("nothing to undo on spec 2", 1, true),
+        "undo on another spec refuses instead of writing across specs", Wow.output())
+    check(ns.db.sync.undo["Alt-TestRealm"] ~= nil, "and keeps the snapshot")
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == beforeRefusal,
+        "and leaves the bars alone", Wow.actionBar[1] and Wow.actionBar[1].id)
+    Wow.specIndex = 1
+
+    -- A refusal must not destroy the way back.
+    Wow.inCombat = true
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(Wow.output():find("apply refused", 1, true), "a refused undo says so", Wow.output())
+    check(ns.db.sync.undo["Alt-TestRealm"] ~= nil, "a refused undo keeps the snapshot")
+    Wow.inCombat = false
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(ns.db.sync.undo["Alt-TestRealm"] == nil, "the retry once out of combat succeeds")
+
+    -- One PLAYER_ENTERING_WORLD, two jobs. The registry keeps one handler per
+    -- (event, token), so both have to be reached from a single registration.
+    ns.db.sync.specIDs.HUNTER = {}
+    Wow.fire("PLAYER_ENTERING_WORLD", true, false)
+    check(ns.db.sync.specIDs.HUNTER[1] == Wow.specID,
+        "PLAYER_ENTERING_WORLD still remembers the spec ID",
+        ns.db.sync.specIDs.HUNTER[1])
+
+    -- Pending timers cannot be cancelled, so disabling the feature invalidates
+    -- them: nothing may capture, apply or import afterwards.
+    Wow.playerName = "Tester"
+    local capturedAt = setOf(ns.db, "HUNTER", 1).capturedAt
+    Wow.fire("PLAYER_TALENT_UPDATE")
+    check(#Wow.timers > 0, "a loadout change schedules a capture", #Wow.timers)
+    ns:SetFeatureEnabled("alt-sync", false)
+    Wow.runTimers()
+    Wow.runTimers()
+    check(setOf(ns.db, "HUNTER", 1).capturedAt == capturedAt,
+        "a capture pending at disable never fires")
+    ns:SetFeatureEnabled("alt-sync", true)
+
+    Wow.playerName = "Alt"
+    ns.db.sync.follow["Alt-TestRealm"] = true
+    Wow.actionBar = { [1] = { type = "spell", id = 8940 } }
+    Wow.fire("PLAYER_ENTERING_WORLD", true, false)
+    check(#Wow.timers > 0, "a follow schedules its apply", #Wow.timers)
+    ns:SetFeatureEnabled("alt-sync", false)
+    Wow.runTimers()
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == 8940,
+        "a follow pending at disable never applies", Wow.actionBar[1] and Wow.actionBar[1].id)
+    ns.db.sync.follow["Alt-TestRealm"] = nil
+    ns:SetFeatureEnabled("alt-sync", true)
+
+    -- Ownership follows a successful capture, not the attempt.
+    Wow.playerName = "Tester"
+    ns.db.sync.owners.HUNTER = nil
+    Wow.inCombat = true
+    Wow.clearMessages()
+    ns.HandleCommand("sync save")
+    check(ns.db.sync.owners.HUNTER == nil,
+        "a refused capture does not claim the template", Wow.output())
+    Wow.inCombat = false
+
+    -- No owner and a character the client will not name are not the same owner.
+    Wow.playerName = nil
+    Wow.clearMessages()
+    Wow.fire("PLAYER_TALENT_UPDATE")
+    check(#Wow.timers == 0, "an unidentifiable character schedules no capture", #Wow.timers)
+    Wow.playerName = "Tester"
+end
+
+do
+    -- A set named "Bars" must survive a reload. Its key collides with the field a
+    -- legacy single-record layout uses, so the two shapes are told apart by the
+    -- capture stamp a record always carries.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    ns.db.sync.templates.HUNTER = { [1] = {
+        bars = {
+            capturedAt = 100, setKey = "bars", setName = "Bars",
+            bars = { [1] = { type = "spell", id = 133 } },
+            loadout = { configID = 9, name = "Bars", savedLoadout = true, sharedBars = false },
+        },
+        raid = {
+            capturedAt = 101, setKey = "raid", setName = "Raid",
+            bars = { [1] = { type = "spell", id = 8092 } },
+            loadout = { configID = 11, name = "Raid", savedLoadout = true, sharedBars = false },
+        },
+    } }
+
+    ns = loadAddon()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    local sets = ns.db.sync.templates.HUNTER[1]
+    check(type(sets) == "table" and sets.bars ~= nil and sets.raid ~= nil,
+        "a set named Bars survives the reload", sets and tostring(sets.bars))
+    check(sets and sets.active == nil,
+        "and is not refiled as one legacy record under the active set")
+    check(sets and sets.bars.setName == "Bars" and sets.raid.setName == "Raid",
+        "and both sets keep their names")
+end
+
+do
+    -- Two loadouts with the same name are a key collision, not an overwrite.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = 25754,
+        configIDs = { 9, 11 },
+        configInfo = {
+            [25754] = { name = "Shadow", usesSharedActionBars = false },
+            [9] = { name = "Raid", usesSharedActionBars = false },
+            [11] = { name = "Raid", usesSharedActionBars = false },
+        },
+        importString = string.rep("B", 105),
+        importStrings = { [9] = string.rep("A", 105), [11] = string.rep("B", 105) },
+        lastSelectedConfigID = 11,
+        serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    -- The stored set belongs to the other config of the same name.
+    ns.db.sync.templates.HUNTER = { [1] = { raid = {
+        capturedAt = 100, setKey = "raid", setName = "Raid",
+        specIndex = 1, specID = 253,
+        bars = { [1] = { type = "spell", id = 8092 } },
+        loadout = { configID = 9, name = "Raid", savedLoadout = true, sharedBars = false },
+        talents = { importString = string.rep("A", 105), specID = 253 },
+    } } }
+
+    local captured, reason = ns.AltSync:Capture("manual")
+    check(captured == nil, "a capture onto another config's set is refused", captured)
+    check(tostring(reason):find("two loadouts are named", 1, true),
+        "and the refusal names the collision", reason)
+    check(setOf(ns.db, "HUNTER", 1, "raid").loadout.configID == 9,
+        "and the stored set is left alone",
+        setOf(ns.db, "HUNTER", 1, "raid").loadout.configID)
+end
+
+do
+    -- The import guards the review asked for.
+    ns = freshLoad()
+    Wow.playerName = "Alt"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    local function fixture()
+        Wow.talents = {
+            activeConfigID = 25754,
+            configIDs = {},
+            configInfo = { [25754] = { name = "Shadow", usesSharedActionBars = false } },
+            importString = string.rep("O", 105),
+            importStrings = {},
+            serializationVersion = 2,
+            imports = {}, loadCalls = {}, createdConfigIDs = {},
+            importBehaviour = "create",
+        }
+        ns.db.sync.templates.HUNTER = { [1] = { raid = {
+            setName = "Raid",
+            bars = { [1] = { type = "spell", id = 133 } },
+            loadout = { name = "Raid", savedLoadout = true, sharedBars = false },
+            talents = {
+                importString = string.rep("T", 105),
+                serializationVersion = 2,
+                specID = 253,
+                nodes = {
+                    { nodeID = 100, ranksGranted = 0, ranksPurchased = 1, selectionEntryID = 1001 },
+                },
+            },
+        } } }
+        Wow.clearMessages()
+    end
+
+    fixture()
+    Wow.talents.canEdit = false
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("the client will not edit talents now", 1, true),
+        "CanEditTalents is checked on its own", Wow.output())
+    check(#Wow.talents.imports == 0, "and nothing is imported while editing is closed")
+
+    fixture()
+    ns.db.sync.templates.HUNTER[1].raid.talents.serializationVersion = 1
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("serialization version 1 and this client uses 2", 1, true),
+        "a set captured on another serialization version is refused", Wow.output())
+    check(#Wow.talents.imports == 0, "and nothing is imported across versions")
+
+    fixture()
+    ns.HandleCommand("sync import raid")
+    Wow.specIndex = 2
+    Wow.runTimers()
+    check(Wow.output():find("stopped: this character is on spec 2", 1, true),
+        "a spec change while the server catches up stops the run", Wow.output())
+    check(#Wow.talents.loadCalls == 0, "and nothing is switched to afterwards")
+    Wow.specIndex = 1
 end
 
 --------------------------------------------------------------------------

@@ -24,6 +24,28 @@ local Util = ns.Util
 local FEATURE = "alt-sync"
 
 local Sync = {}
+
+-- A C_Timer.After callback cannot be cancelled, and the feature can be disabled
+-- while one is pending: the callback would still capture, apply bars or import
+-- talents afterwards. Every timer is armed through `Arm`, which stamps the epoch
+-- it was scheduled in; OnEnable and OnDisable advance the epoch, so a callback
+-- from an earlier life of the feature becomes a no-op.
+local epoch = 0
+
+local function Arm(seconds, fn)
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
+        return false
+    end
+
+    local mine = epoch
+    C_Timer.After(seconds, function(...)
+        if epoch ~= mine then
+            return
+        end
+        fn(...)
+    end)
+    return true
+end
 ns.AltSync = Sync
 
 --------------------------------------------------------------------------
@@ -47,11 +69,13 @@ end
 -- Concatenating or formatting a secret value raises, so secrets are named
 -- rather than printed.
 local function Describe(value)
-    if value == nil then
-        return "nil"
-    end
+    -- Secrets first: even the comparison against nil below is a comparison, and
+    -- the client forbids those on a secret value.
     if Util.IsSecret(value) then
         return "|cffff5555secret|r"
+    end
+    if value == nil then
+        return "nil"
     end
     return tostring(value)
 end
@@ -60,7 +84,7 @@ end
 -- unknown one reads as "-" rather than "nil" or a literal 0, neither of which
 -- tells the player whether anything is broken.
 local function DescribeSpecID(value)
-    if type(value) ~= "number" or value <= 0 then
+    if Util.IsSecret(value) or type(value) ~= "number" or value <= 0 then
         return "-"
     end
     return tostring(value)
@@ -191,7 +215,8 @@ local function BarHoldingAddon()
             for _, pattern in ipairs(BAR_HOLDING_ADDONS) do
                 if lower:find(pattern, 1, true) then
                     local loadedOk, loadedOrLoading, loaded = Call(C_AddOns.IsAddOnLoaded, name)
-                    if loadedOk and (loadedOrLoading == true or loaded == true) then
+                    if loadedOk and not Util.IsSecret(loadedOrLoading) and not Util.IsSecret(loaded)
+                        and (loadedOrLoading == true or loaded == true) then
                         return name
                     end
                 end
@@ -218,7 +243,7 @@ local function MainBarPageBlocker()
 
     for _, state in ipairs(states) do
         local ok, active = Call(C_ActionBar and C_ActionBar[state[1]])
-        if ok and active == true then
+        if ok and not Util.IsSecret(active) and active == true then
             return state[2]
         end
     end
@@ -317,8 +342,8 @@ end
 
 local function ImportStringOf(configID)
     local ok, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
-    if not ok or type(importString) ~= "string" or importString == ""
-        or Util.IsSecret(importString) then
+    if not ok or Util.IsSecret(importString)
+        or type(importString) ~= "string" or importString == "" then
         return nil
     end
     return importString
@@ -575,7 +600,11 @@ end
 --   templates = { [classFile] = { [specIndex] = { [setKey] = record } } },
 --   specIDs   = { [classFile] = { [specIndex] = specID } },
 --   follow    = { [charKey] = true },                 -- applies on login
---   undo      = { [charKey] = { bars, macros, at } }, -- what the last apply replaced
+--   undo      = { [charKey] = { bars, macros, pages, specIndex, at } },
+--                                                 -- what the last apply replaced;
+--                                                 -- pages and specIndex because the
+--                                                 -- restore is planned and checked
+--                                                 -- like any other apply
 -- }
 --
 -- `specIDs` exists because logout is a bad moment to ask the client which spec
@@ -637,11 +666,22 @@ end
 -- Every stored record, whatever shape the saved data is in. Callers that walk
 -- templates must go through this rather than indexing the tables, because the
 -- shape changed once already (one record per spec became a table of sets).
+-- A stored record, as opposed to the table of sets a spec holds. The two can look
+-- alike: a loadout named "Bars" gives the sets table a `bars` field whose value is
+-- a record, which is exactly the shape a legacy single-record layout has. Records
+-- always carry the capture stamp and a sets table never does, so the stamp is what
+-- tells them apart.
+local function IsRecord(value)
+    return type(value) == "table"
+        and type(value.capturedAt) == "number"
+        and type(value.bars) == "table"
+end
+
 local function EachRecord(db, fn)
     for _, perClass in pairs(db.templates or {}) do
         for _, sets in pairs(perClass) do
             for key, record in pairs(sets or {}) do
-                if type(record) == "table" and type(record.bars) == "table" then
+                if IsRecord(record) then
                     fn(record, key)
                 end
             end
@@ -661,7 +701,7 @@ local function RepairSets()
 
     for _, perClass in pairs(db.templates) do
         for specIndex, value in pairs(perClass) do
-            if type(value) == "table" and type(value.bars) == "table" then
+            if IsRecord(value) then
                 local key = SetKeyOf(value.loadout)
                 value.setKey = key
                 if type(value.loadout) == "table" and type(value.loadout.name) == "string" then
@@ -670,7 +710,7 @@ local function RepairSets()
                 perClass[specIndex] = { [key] = value }
             elseif type(value) == "table" then
                 for key, record in pairs(value) do
-                    if type(record) == "table" and type(record.bars) == "table" then
+                    if IsRecord(record) then
                         record.setKey = record.setKey or key
                     end
                 end
@@ -966,10 +1006,10 @@ local function SpellKnowledge(spellID)
     local bookOk, inBook = Call(C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook, spellID)
     local knownOk, known = Call(C_SpellBook and C_SpellBook.IsSpellKnown, spellID)
 
-    if bookOk and inBook == true and not Util.IsSecret(inBook) then
+    if bookOk and not Util.IsSecret(inBook) and inBook == true then
         return "book"
     end
-    if knownOk and known == true and not Util.IsSecret(known) then
+    if knownOk and not Util.IsSecret(known) and known == true then
         return "granted"
     end
     if bookOk or knownOk then
@@ -1015,39 +1055,38 @@ local function SweepBars()
 
     for _, slot in ipairs(list) do
         local ok, actionType, id, subType = Call(GetActionInfo, slot)
-        if ok and actionType ~= nil then
-            if Util.IsSecret(actionType) or Util.IsSecret(id) or Util.IsSecret(subType) then
-                stats.secret = stats.secret + 1
-            else
-                actionType, id, subType = NormalizeAction(actionType, id, subType)
-                slots[slot] = { type = actionType, id = id, subType = subType }
-                stats.filled = stats.filled + 1
+        -- Secrets are checked before any comparison, the nil check included.
+        if ok and (Util.IsSecret(actionType) or Util.IsSecret(id) or Util.IsSecret(subType)) then
+            stats.secret = stats.secret + 1
+        elseif ok and actionType ~= nil then
+            actionType, id, subType = NormalizeAction(actionType, id, subType)
+            slots[slot] = { type = actionType, id = id, subType = subType }
+            stats.filled = stats.filled + 1
 
-                if actionType == "spell" then
-                    stats.spells = stats.spells + 1
-                    local knowledge = SpellKnowledge(id)
-                    if knowledge == "book" then
-                        stats.known = stats.known + 1
-                    elseif knowledge == "granted" then
-                        stats.known = stats.known + 1
-                        stats.granted = stats.granted + 1
-                    elseif knowledge == "unknown" then
-                        stats.unknown = stats.unknown + 1
-                        if #stats.skipped < 8 then
-                            stats.skipped[#stats.skipped + 1] = { slot = slot, id = id }
-                        end
-                    else
-                        stats.unreadable = stats.unreadable + 1
+            if actionType == "spell" then
+                stats.spells = stats.spells + 1
+                local knowledge = SpellKnowledge(id)
+                if knowledge == "book" then
+                    stats.known = stats.known + 1
+                elseif knowledge == "granted" then
+                    stats.known = stats.known + 1
+                    stats.granted = stats.granted + 1
+                elseif knowledge == "unknown" then
+                    stats.unknown = stats.unknown + 1
+                    if #stats.skipped < 8 then
+                        stats.skipped[#stats.skipped + 1] = { slot = slot, id = id }
                     end
+                else
+                    stats.unreadable = stats.unreadable + 1
+                end
 
-                    -- The client answers this per slot, so an interrupt needs no
-                    -- table of our own and no guess from cooldown length.
-                    local interruptOk, isInterrupt = Call(
-                        C_ActionBar and C_ActionBar.IsInterruptAction, slot)
-                    if interruptOk and isInterrupt == true and not Util.IsSecret(isInterrupt) then
-                        slots[slot].role = "interrupt"
-                        stats.interrupts = stats.interrupts + 1
-                    end
+                -- The client answers this per slot, so an interrupt needs no table
+                -- of our own and no guess from cooldown length.
+                local interruptOk, isInterrupt = Call(
+                    C_ActionBar and C_ActionBar.IsInterruptAction, slot)
+                if interruptOk and not Util.IsSecret(isInterrupt) and isInterrupt == true then
+                    slots[slot].role = "interrupt"
+                    stats.interrupts = stats.interrupts + 1
                 end
             end
         end
@@ -1086,10 +1125,9 @@ end
 -- itself says which pool it belongs to.
 local function ReadMacro(index)
     local ok, name, icon, body = Call(GetMacroInfo, index)
-    if not ok or name == nil then
-        return nil
-    end
-    if Util.IsSecret(name) or Util.IsSecret(icon) or Util.IsSecret(body) then
+    -- Secrets before the nil comparison: that comparison is a comparison too.
+    if not ok or Util.IsSecret(name) or Util.IsSecret(icon) or Util.IsSecret(body)
+        or name == nil then
         return nil
     end
 
@@ -1206,8 +1244,8 @@ local function CaptureTalents(specIndex, specID)
     end
 
     local stringOk, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
-    if not stringOk or type(importString) ~= "string" or importString == ""
-        or Util.IsSecret(importString) then
+    if not stringOk or Util.IsSecret(importString)
+        or type(importString) ~= "string" or importString == "" then
         return nil
     end
 
@@ -1493,6 +1531,18 @@ function Sync:Capture(source)
     end
 
     local existing = sets[record.setKey]
+
+    -- The set key is the loadout's name, so a name two loadouts share is a key two
+    -- sets would share. Overwriting the one already stored would destroy another
+    -- loadout's layout and leave this config filed under two names, so the capture
+    -- is refused and the player is told to rename one of them.
+    if existing and type(loadout) == "table" and type(loadout.configID) == "number"
+        and type(existing.loadout) == "table" and type(existing.loadout.configID) == "number"
+        and existing.loadout.configID ~= loadout.configID then
+        return nil, ("two loadouts are named %s (configs %d and %d); rename one in the talent UI so their sets stay apart"):format(
+            DescribeSet(existing, record.setKey), existing.loadout.configID, loadout.configID)
+    end
+
     if not record.specID and existing and type(existing.specID) == "number"
         and existing.specID > 0 then
         -- The live read is unavailable and the cache does not know this spec
@@ -1538,10 +1588,20 @@ function Sync:Capture(source)
     end
 
     if existing then
+        -- A whole record, not just the layout: anything that reads a record back
+        -- (apply, undo, a future template-side restore) needs the pages, the spec
+        -- and the loadout stamp too, and a revision without them would be refused
+        -- or filed wrongly.
         record.previous = {
             capturedAt = existing.capturedAt,
             capturedBy = existing.capturedBy,
             source = existing.source,
+            specIndex = existing.specIndex,
+            specID = existing.specID,
+            setKey = existing.setKey,
+            setName = existing.setName,
+            loadout = existing.loadout,
+            pages = existing.pages,
             bars = existing.bars,
             filled = existing.filled,
             signature = existing.signature,
@@ -1557,7 +1617,10 @@ end
 
 local function IsOwner(classFile)
     local db = Db()
-    return db ~= nil and db.owners[classFile] == CharKey()
+    local charKey = CharKey()
+    -- Both sides nil would otherwise compare equal: no owner, and a character the
+    -- client will not name.
+    return db ~= nil and charKey ~= nil and db.owners[classFile] == charKey
 end
 
 local function CaptureIfOwner(source)
@@ -1619,12 +1682,11 @@ end
 local capturePending = false
 
 local function WaitThenCapture(source)
-    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
-        return
-    end
-
     -- Nothing to wait for on a character that does not own a template.
     if not IsOwner(ClassFile()) or capturePending then
+        return
+    end
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
         return
     end
 
@@ -1643,10 +1705,10 @@ local function WaitThenCapture(source)
         end
 
         previous = stamp
-        C_Timer.After(SETTLE_POLL, tick)
+        Arm(SETTLE_POLL, tick)
     end
 
-    C_Timer.After(SETTLE_POLL, tick)
+    Arm(SETTLE_POLL, tick)
 end
 
 local function ScheduleSpecCapture()
@@ -1724,7 +1786,10 @@ local function ProbeBars()
     end
 
     local shown = 0
-    for slot = 1, stats.total do
+    -- The synced slot list, not 1..total: with the default bar set the synced slots
+    -- are 1-12, 61-72 and 49-60, and a preview numbered 1-36 would point at bars
+    -- nobody is looking at.
+    for _, slot in ipairs(SyncedSlotList()) do
         local action = slots[slot]
         if action and shown < 6 then
             shown = shown + 1
@@ -1791,8 +1856,8 @@ local CATEGORY_NAMES = {
 
 local function SpellLabel(spellID)
     local info = C_Spell and C_Spell.GetSpellInfo and select(2, Call(C_Spell.GetSpellInfo, spellID))
-    local name = type(info) == "table" and info.name
-    if name == nil or Util.IsSecret(name) then
+    local name = type(info) == "table" and info.name or nil
+    if Util.IsSecret(name) or name == nil then
         return ("#%s"):format(Describe(spellID))
     end
     return ("%s (%s)"):format(name, Describe(spellID))
@@ -2287,7 +2352,8 @@ function Sync:Apply(record)
     if not canWrite then
         return nil, reason
     end
-    if type(record) ~= "table" or type(record.bars) ~= "table" then
+    if type(record) ~= "table" or type(record.bars) ~= "table" or next(record.bars) == nil then
+        -- An empty slot map would plan a clear for every slot this character has.
         return nil, "the stored template is empty"
     end
 
@@ -2309,7 +2375,17 @@ function Sync:Apply(record)
     local report = {
         placed = 0, cleared = 0, skipped = 0, failed = 0,
         macrosReused = 0, macrosCreated = 0, lines = {},
-        before = { bars = bars, macros = CaptureMacros(bars) },
+        -- The snapshot is applied back through this same path, so it carries
+        -- everything that path checks: the bars and macros being replaced, the
+        -- pages they were read over (a snapshot without them would be read as the
+        -- legacy 1-36 and refused against a configured bar set), and the spec they
+        -- belong to (bars are per spec, and the snapshot is one deep per character).
+        before = {
+            bars = bars,
+            macros = CaptureMacros(bars),
+            pages = CopyPages(SyncedPages()),
+            specIndex = CurrentSpec(),
+        },
     }
 
     local ops = Sync:PlanBars(record.bars, bars)
@@ -2637,13 +2713,15 @@ local function Save()
             owner, classFile))
         return
     end
-    db.owners[classFile] = charKey
-
+    -- Ownership is committed after the capture, not before: a capture refused in
+    -- combat or by a bar-holding addon must not leave this character recorded as
+    -- the template owner.
     local record, message = Sync:Capture("manual")
     if not record then
         ns:Print("capture failed: " .. tostring(message))
         return
     end
+    db.owners[classFile] = charKey
 
     -- The loadout belongs in the report: bars captured on a loadout that keeps
     -- its own set describe that set, not the spec's. The set label is what an
@@ -2764,12 +2842,29 @@ local function Undo()
         return
     end
 
+    local specIndex = CurrentSpec()
+    -- Bars belong to a spec and the snapshot is one deep per character, so a
+    -- snapshot taken on another spec is not this spec's way back.
+    if type(snapshot.specIndex) ~= "number" or snapshot.specIndex ~= specIndex then
+        ns:Print(("nothing to undo on spec %s: the bars this character last replaced were on spec %s"):format(
+            Describe(specIndex), Describe(snapshot.specIndex)))
+        return
+    end
+
     -- The snapshot is applied through the same code path as a template, so it
-    -- obeys the same combat and cursor rules.
-    local before = { bars = snapshot.bars, macros = snapshot.macros }
-    db.undo[charKey] = nil
-    ApplyRecord(before, ("alt sync undo: bars as they were %s"):format(
+    -- obeys the same combat and cursor rules. It is dropped only once the restore
+    -- happened: a refusal (combat, cursor, a bar-holding addon) must leave the way
+    -- back in place, or the refusal would also destroy the undo.
+    local before = {
+        bars = snapshot.bars,
+        macros = snapshot.macros,
+        pages = snapshot.pages,
+    }
+    local report = ApplyRecord(before, ("alt sync undo: bars as they were %s"):format(
         DescribeAge(snapshot.at)), { remember = false })
+    if report then
+        db.undo[charKey] = nil
+    end
 end
 -- Which rows a template covers. Asked for in bar numbers, because that is what
 -- Edit Mode shows and what the player is looking at; stored as action pages,
@@ -2909,7 +3004,15 @@ end
 -- and /mq sync apply does the same work when the fight is over.
 local FOLLOW_DELAY = 5
 
-local function FollowOnLogin()
+local function FollowOnLogin(isInitialLogin, isUIReload)
+    -- PLAYER_ENTERING_WORLD also fires on zoning and instance transitions, where
+    -- the bars on screen are the ones the player is using. Following is a login
+    -- behaviour, so only a real login starts it; a /reload restores the bars from
+    -- the client's own saved state and must not be overwritten either.
+    if isInitialLogin ~= true or isUIReload == true then
+        return
+    end
+
     local db = Db()
     local classFile = ClassFile()
     local charKey = CharKey()
@@ -2920,7 +3023,7 @@ local function FollowOnLogin()
         return
     end
 
-    C_Timer.After(FOLLOW_DELAY, function()
+    Arm(FOLLOW_DELAY, function()
         local current = Db()
         if not current or not current.follow[charKey] then
             return
@@ -3395,11 +3498,33 @@ function Sync:Import(wanted)
         return
     end
 
+    -- Both permissions the client documents: CanEditTalents covers the talent
+    -- system being editable at all (rated PvP, a spec still settling), and
+    -- CanChangeTalents covers changing it right now.
+    local editOk, canEdit, editError = Call(C_ClassTalents and C_ClassTalents.CanEditTalents)
+    if editOk and canEdit == false then
+        ns:Print(("alt sync import refused: the client will not edit talents now%s"):format(
+            editError and (": " .. tostring(editError)) or ""))
+        return
+    end
+
     local changeOk, canChange, _, changeError = Call(
         C_ClassTalents and C_ClassTalents.CanChangeTalents)
-    if changeOk and canChange == false then
+    if changeOk and not Util.IsSecret(canChange) and canChange == false then
         ns:Print(("alt sync import refused: the client will not change talents now%s"):format(
             changeError and (": " .. tostring(changeError)) or ""))
+        return
+    end
+
+    -- The rows were read against one serialization version. A client that moved to
+    -- another one reads the tree differently, so the stored rows are not necessarily
+    -- the layout they came from; the set has to be captured again.
+    local storedVersion = type(record.talents) == "table" and record.talents.serializationVersion or nil
+    local versionOk, liveVersion = Call(C_Traits and C_Traits.GetLoadoutSerializationVersion)
+    if type(storedVersion) == "number" and versionOk and not Util.IsSecret(liveVersion)
+        and type(liveVersion) == "number" and storedVersion ~= liveVersion then
+        ns:Print(("alt sync import: %s was captured with serialization version %d and this client uses %d; capture it again on the template character"):format(
+            SetLabel(record, setKey), storedVersion, liveVersion))
         return
     end
 
@@ -3450,6 +3575,10 @@ function Sync:Import(wanted)
 
     local polls = 0
 
+    -- Switching to the imported loadout is deliberate, not a side effect: a loadout
+    -- that keeps its own bars only shows them while it is active, and
+    -- `/mq sync loadouts` can only read "talents as now" for the config being run.
+    -- The run ends on the set the player named, which is the layout they asked for.
     local function load(configID)
         local loadOk, result, loadError = Call(C_ClassTalents.LoadConfig, configID, true)
         if not loadOk then
@@ -3496,6 +3625,15 @@ function Sync:Import(wanted)
     end
 
     local function look()
+        -- The server can take a while, and the character may have moved on: the rows
+        -- belong to one spec's tree, so finishing on another spec would write them
+        -- into the wrong one.
+        if CurrentSpec() ~= specIndex then
+            ns:Print(("  stopped: this character is on spec %s now and the set belongs to spec %s"):format(
+                Describe(CurrentSpec()), Describe(specIndex)))
+            return
+        end
+
         polls = polls + 1
         local newID = NewConfigID(specID, known)
         if newID then
@@ -3518,12 +3656,11 @@ function Sync:Import(wanted)
             return
         end
 
-        C_Timer.After(IMPORT_POLL, look)
+        Arm(IMPORT_POLL, look)
     end
 
-    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
-        C_Timer.After(IMPORT_POLL, look)
-    else
+    if not Arm(IMPORT_POLL, look) then
+        -- No timer library: answer from whatever the client says right now.
         look()
     end
 end
@@ -3550,7 +3687,8 @@ local function PrintHelp()
     for _, line in ipairs(HELP) do
         ns:Print("  " .. line)
     end
-    ns:Print("  the template covers the bars listed by /mq sync bars; talents are captured but not applied yet")
+    ns:Print("  the template covers the bars listed by /mq sync bars")
+    ns:Print("  import <set> writes one set's talents here, apply <set> its bars; nothing runs on login unless follow is on")
 end
 
 ns:NewFeature({
@@ -3561,6 +3699,10 @@ ns:NewFeature({
     -- feature name.
     defaultEnabled = true,
     OnEnable = function(self)
+        -- Anything still pending from an earlier life of this feature is dead.
+        epoch = epoch + 1
+        capturePending = false
+
         -- Logout is the capture point the owner asked for: no prompt, no
         -- extra step, and it sees the bars as they were actually used.
         ns:RegisterEvent("PLAYER_LOGOUT", self, function()
@@ -3572,10 +3714,16 @@ ns:NewFeature({
         -- set's name changes.
         ns:RegisterEvent("PLAYER_TALENT_UPDATE", self, ScheduleLoadoutCapture)
         ns:RegisterEvent("TRAIT_CONFIG_UPDATED", self, ScheduleLoadoutCapture)
-        -- Remember the spec ID while the client can still answer for it; the
-        -- logout capture needs it and cannot ask for it then.
-        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, RememberCurrentSpec)
-        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, FollowOnLogin)
+        -- One handler for both jobs: the registry keeps a single handler per
+        -- (event, token), so a second registration with the same token would
+        -- replace the first and the spec ID would never be remembered.
+        ns:RegisterEvent("PLAYER_ENTERING_WORLD", self, function(event, ...)
+            -- Remember the spec ID while the client can still answer for it; the
+            -- logout capture needs it and cannot ask for it then. Handlers are
+            -- called as handler(event, ...), so the payload starts after `event`.
+            RememberCurrentSpec()
+            FollowOnLogin(...)
+        end)
         RepairSets()
         RepairSpecIDs()
         RememberCurrentSpec()
@@ -3619,6 +3767,9 @@ ns:NewFeature({
         end)
     end,
     OnDisable = function(self)
+        -- Pending timers cannot be cancelled, so they are invalidated instead.
+        epoch = epoch + 1
+        capturePending = false
         ns:UnregisterAllEvents(self)
         ns:UnregisterCommand("sync")
     end,

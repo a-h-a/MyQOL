@@ -132,6 +132,20 @@ Switching talents to read a second set therefore costs the player their talents
 when anything goes wrong, for a convenience that the normal play pattern already
 provides. The command is gone.
 
+**One deliberate exception: `/mq sync import <set>` ends on the loadout it wrote.**
+Decided with the owner after review. The sweep switched *to read*; the import
+switches *to deliver*, and the two differ in the way that mattered:
+
+- the run ends on a **saved** loadout, the one the player named, never on the base
+  config the client cannot load back — the no-way-back failure is what killed the
+  sweep;
+- a loadout that keeps its own bars only shows them while it is active, so its bars
+  can only be written in that state, and `/mq sync loadouts` can only read
+  `talents as now` for the config being run;
+- the switch is reported in the same breath as the import, so it is never silent.
+
+Everything else still never switches talents: capture, apply, diff, undo, follow.
+
 **A set is named by the loadout the client has applied.** The config ID cannot
 answer "which loadout am I running" (it always reports the spec's working config),
 so two signals are asked, in this order:
@@ -228,9 +242,11 @@ the template side is one revision deep (`MyQolDB.sync.previous`), and `diff`
 exists to be looked at.
 
 **Apply is explicit, plus an opt-in `follow` flag.** `/mq sync apply` always
-works. A character marked with `/mq sync follow` re-applies at login instead.
-Off by default, because stamping over a character the player was deliberately
-arranging is the worst failure mode this feature has.
+works. A character marked with `/mq sync follow` re-applies at login instead —
+a real login only: `PLAYER_ENTERING_WORLD` also fires on zoning and on a UI
+reload, and neither may overwrite bars the player is looking at. Off by default,
+because stamping over a character the player was deliberately arranging is the
+worst failure mode this feature has.
 
 **Talents first, then macros, then bars.** Talent changes are free in retail,
 and the import can learn spells that a bar slot needs, so running the import
@@ -377,8 +393,8 @@ these two options gets picked:
 | `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, and the loadout each was captured on |
 | `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
 | `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
-| `/mq sync undo` | put back the bars the last apply replaced (one deep, per character) |
-| `/mq sync follow` | toggle applying the template automatically on login |
+| `/mq sync undo` | put back the bars the last apply replaced (one deep, per character). Refuses on a different spec than the apply ran on, and a refused undo keeps the snapshot so it can be retried |
+| `/mq sync follow` | toggle applying the template automatically on a real login. Zoning, instance transitions and `/reload` never apply: those are moments the player is looking at their own bars |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
@@ -756,9 +772,10 @@ Apply (bars and macros; talents are still capture-only):
 5. Bars 4–6 must be untouched.
 6. `/mq sync undo` → the alt is back to the layout from step 1, followed by
    `nothing to undo` if run again.
-7. `/mq sync follow`, `/reload`, and watch the login: within a few seconds the
-   `alt sync: following the ... template` report appears and the bars match.
-   `/mq sync follow` again, `/reload`: no apply, no messages.
+7. `/mq sync follow`, then log out and back in (a `/reload` must *not* apply):
+   within a few seconds the `alt sync: following the ... template` report appears
+   and the bars match. Zone into an instance: no apply. `/mq sync follow` again,
+   log out and in: no apply, no messages.
 8. Try `/mq sync apply` during combat and with something held on the cursor: it
    must refuse and change nothing.
 9. Log the template character in and apply there: `already match`, no writes.
