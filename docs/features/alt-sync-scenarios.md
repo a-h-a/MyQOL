@@ -32,11 +32,13 @@ is blocked on the owner, and **Test map** ties scenarios to tests.
 | One record per layout | done |
 | Apply bars + macros to an alt | done, per set, with bar-set mismatch refusal |
 | Apply **talents** to an alt | **not done** — talents are captured only |
-| Create / rename / delete **loadouts** on an alt | **not done** — no such command exists |
+| Plan a mirror on an alt | done, `/mq sync mirror`: read-only, prints what would be updated, created, left alone, and which layout it would end on |
+| Create / rename / delete **loadouts** on an alt | **not done** — the plan exists, nothing is written yet |
 | Re-apply on level-up | **not done** |
 
-So scenarios A1, A2 and L1 below are the specification for work that has not been
-built. They are written as behaviour, not as implementation.
+So scenario A1 and A2 have their plan built and their write path missing; A4 turned
+out to need no work of its own; L1 is still open. They are written as behaviour, not
+as implementation.
 
 ## Scenarios
 
@@ -88,7 +90,8 @@ Template: Raid, M+
 - **Then** `Raid` on the alt is updated to the template's `Raid` layout: talents and
   the bars that layout uses.
 - **Then** `M+` is created on the alt with the template's `M+` layout.
-- **Then** `Other` is deleted.
+- **Then** `Other` is reported and left alone. Deleting it is the one destructive
+  step of a mirror and it is not part of the write path yet (decision 1).
 - **Then** `Raid` is the active loadout when the run ends.
 - **Then** the chat lists every one of those actions by name, and says which layout
   ended up active.
@@ -101,12 +104,12 @@ Alt loadouts: Other
 Template: Raid, M+
 ```
 
-- **Then** `Raid` and `M+` are created, `Other` is deleted, and exactly one of the
-  created layouts is activated: the first the template defines (see **Decisions
-  needed** for what "first" means).
-- **Then** the chat says so explicitly — which layouts were added, which removed,
-  and which one is now active. This run changes the character's talents; a silent
-  version of it would be indistinguishable from a bug.
+- **Then** `Raid` and `M+` are created, `Other` is reported and left alone, and
+  exactly one of the created layouts is activated: the first set in template order,
+  which is alphabetical by name and is printed (decision 2).
+- **Then** the chat says so explicitly — which layouts were added, which was left
+  alone, and which one is now active. This run changes the character's talents; a
+  silent version of it would be indistinguishable from a bug.
 - **Refusal** if the alt cannot hold another loadout (`C_ClassTalents.CanCreateNewConfig`
   says no), nothing is created and nothing is deleted: a partial mirror is worse
   than none.
@@ -126,11 +129,12 @@ Template: only Shadow sets
 
 ### A4 — Alt below the template's level
 
-- **Then** what can be applied is applied: skills above the character's level are
-  skipped, the layout is otherwise the template's, and the chat names what was
-  skipped.
-- **Open** whether the client prunes an imported layout by level itself or refuses
-  it; this decides whether A4 needs its own planning step.
+- **Then** what can be applied is applied: the client accepts the import string and
+  prunes the talents the character has no points for, and the layout is otherwise the
+  template's.
+- **Settled** by the owner: the template character is always ahead or equal in level,
+  and importing a max-level string on a low-level character "just imports whatever it
+  can". So there is nothing to plan here and no level filter to write.
 
 ### L1 — Alt levels up
 
@@ -150,42 +154,54 @@ Template: only Shadow sets
   any run that switches layouts must refuse unless the character is on a saved one.
 - When the alt is on a spec the template has no sets for (A3).
 
-## Decisions needed
+## Decisions (settled)
 
-These gate A1/A2/L1. Each is a choice about the player's data, not about code.
+Each of these was a choice about the player's data, not about code. Answered by the
+owner; the plan function and `/mq sync mirror` encode them, and the offline suite
+pins them down.
 
-1. **Deleting `Other` is destructive.** An alt's own layout is that player's work:
-   A1/A2 as written delete it without asking. Options: delete (as specified), keep
-   and report, or delete only when the name is one the template also defines.
-2. **What "first valid layout" means** in A2: template order by config ID, by name,
-   or "the first whose talents fit the alt's level". It decides what an alt is left
-   running after a mirror.
-3. **Where the import `entries` come from.** `C_ClassTalents.ImportLoadout` needs a
-   decoded entries list, not the import string. Either (a) store the entries in the
-   record at capture time, built from `C_Traits.GetTreeNodes` + `C_Traits.GetNodeInfo`
-   on the template character (no decoder needed, and the shape is known:
-   `{ nodeID, ranksGranted, ranksPurchased, selectionEntryID }`, one row per entry
-   for tiered nodes), or (b) load `Blizzard_PlayerSpells` to reuse Blizzard's
-   decoder, which the project avoids. (a) is the recommendation, pending a live
-   check that the stored list imports to the same layout it was read from.
-4. **Whether a mirror writes bars per layout.** A layout that keeps its own bars can
-   only be written while it is active, so a full mirror has to activate each layout
-   in turn. That is the pattern the removed sweep used and the reason it was
-   removed; the difference is that here every target is a saved loadout, and the run
-   can end by activating a known one. Accept it, or restrict mirroring to talents
-   plus the alt's currently active layout?
-5. **Whether the alt's loadout names must match the template's**, or the addon
-   creates `Raid (2)` when a name is taken by an unrelated layout.
-6. **Command shape.** `/mq sync set-template` (as written in the request) vs the
-   existing `/mq sync template`; and one `/mq sync mirror` for A1/A2, or
-   `mirror loadouts` and `mirror bars` separately.
+1. **The alt's own extra layout is not deleted — reported only.** An alt loadout the
+   template does not define is, in practice, what is left of a former template set:
+   the owner does not manage talents per alt. Deleting it is acceptable *as a later
+   step*, after the plan has named it; the write path does not delete anything in its
+   first increment. Deleting a loadout stays a talent-UI decision until then.
+2. **"First" means alphabetical by set name** — the order `/mq sync show` and the
+   plan's action list already use, so it is stable across characters and across runs.
+   The plan prints the layout it would end on, and why: the talent UI selection when
+   that selection is one of the template's sets, else this first set.
+3. **Import entries come from `C_Traits` on the template character** (option a):
+   `GetConfigInfo(configID).treeIDs` → `GetTreeNodes(treeID)` → `GetNodeInfo(configID,
+   nodeID)`, laid out like Blizzard's own `CreateImportLoadoutEntryInfoFromTieredNode`
+   (`{ nodeID, ranksGranted, ranksPurchased, selectionEntryID }`). No import-string
+   decoder, no `Blizzard_PlayerSpells` download. Still to confirm live that a list read
+   this way imports to the layout it was read from.
+4. **No automatic switching through every layout.** The sweep that activated each
+   loadout in turn was removed and is not coming back: an unsaved working config
+   cannot be restored, and a run that leaves the character on the wrong layout is
+   worse than a manual step. Instead the trigger is manual: the command lists the
+   template's sets, the player picks one, and that one is created or updated with its
+   bars and macros. One layout per command.
+5. **Names must match.** A set is matched to a loadout by name (a config ID belongs to
+   one character). A name taken by an unrelated layout does not become
+   `Raid (2)`: it is reported as an extra, and the set is created only when the name
+   is free. A second loadout carrying a name a set already claimed is an extra too —
+   one set, one home.
+6. **Command shape.** `/mq sync template` stays (it is what the character already
+   does); one `/mq sync mirror` covers A1/A2. A set argument is added when the write
+   path lands, because a command that accepts and ignores an argument is worse than
+   one that does not take it.
+
+A character below the template's level needs no plan of its own (see A4): the client
+imports what the character can hold.
 
 ## Test map
 
-Scenarios that are pure planning are testable offline: a function that takes the
-template's sets and the alt's loadouts and returns the plan
-(`{ update = {}, create = {}, delete = {}, activate = }`), with the frame-free
-decision printed by the command. The tests should assert the *plan*, not the frames,
+Scenarios that are pure planning are testable offline: `Sync:PlanMirror(sets, keys,
+loadouts, selectedID)` takes the template's sets and this character's loadouts and
+answers `(actions, extras, activate)`, where `actions` is one row per set in template
+order (`kind = "update" | "create" | "skip"`, with the target `configID` when it
+exists), `extras` are the loadouts no set claims, and `activate` is the row the run
+would end on. The command prints it; the tests assert it. The tests should assert the *plan*, not the frames,
 the same way `diff` already does for bars.
 
 | Scenario | Offline test | Live check |
@@ -194,9 +210,9 @@ the same way `diff` already does for bars.
 | T2 | one capture per switch; capture follows the switch | switch `M+`→`Raid`→`M+`, one capture each |
 | T3 | rename relabels, edit replaces, one revision kept | rename and re-save a loadout |
 | T4 | deleting a loadout removes its set, live config's set stays | delete a loadout on the template char |
-| A1 | plan: update 1, create 1, delete 1, activate the matching one | run on a priest alt |
-| A2 | plan: create 2, delete 1, activate 1; refusal when the cap is reached | run on a clean priest alt |
+| A1 | plan: update 1, create 1, report 1 extra, end on the selected layout (`/mq sync mirror`) | run on a priest alt |
+| A2 | plan: create 2, report 1 extra, name the layout it would end on | run on a clean priest alt |
 | A3 | plan is empty and says why | `/mq sync diff` on a Discipline alt |
-| A4 | level filter on the entries list | low-level alt |
+| A4 | nothing to test offline: the client prunes the import | low-level alt |
 | L1 | `PLAYER_LEVEL_UP` schedules one re-apply, combat refuses | level an alt once |
 | R1 | each refusal returns its reason and writes nothing | run each in game |

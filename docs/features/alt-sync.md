@@ -15,8 +15,8 @@ workflow:
 
 The behaviour this feature owes the owner is written as numbered scenarios in
 [alt-sync-scenarios](alt-sync-scenarios.md): assign the template character, capture
-every layout of it, mirror the class's layouts onto an alt (including creating and
-deleting talent loadouts), and re-apply on level-up. That file also marks which of
+every layout of it, mirror the class's layouts onto an alt (creating and updating
+talent loadouts; the plan exists, the writes do not), and re-apply on level-up. That file also marks which of
 those exist today and which are still specification; this file is the "why".
 
 ## Shape
@@ -383,6 +383,7 @@ these two options gets picked:
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 | `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, whether each keeps its own action bars, whether its talents are the ones you are running right now, and which set a capture would file the bars under |
+| `/mq sync mirror` | read-only plan for this character as an alt: per set whether it would update an existing loadout or create one, which of this character's loadouts the template does not define (reported, never deleted), and which layout the run would end on |
 
 ### The flow, with two sets
 
@@ -629,6 +630,9 @@ Never run in game, so treat as unproven:
   Never delete an account macro to force creation — it is shared, so it
   disappears from the template character too.
 - `undo`, and the `follow` opt-in (apply on login).
+- `/mq sync mirror`, which is read-only and offline-tested against fixtures. Running
+  it on the priest alt is the check: the plan should name the same loadouts the
+  talent UI shows, and `Other` (if it is still there) as not in the template.
 - The refusal paths: combat, vehicle, cursor, main-bar page, another bar-holding
   addon, bar-set mismatch, pages mismatch. Each is offline-tested only.
 - A class with no template (no apply) and a second class at all.
@@ -650,7 +654,11 @@ Never run in game, so treat as unproven:
 The scenarios in [alt-sync-scenarios](alt-sync-scenarios.md) are the target. These
 parts of it do not exist yet, and none of them is claimed as working:
 
-- mirroring talent **loadouts** onto an alt (create, rename, delete, activate);
+- mirroring talent **loadouts** onto an alt (create, rename, delete, activate).
+  `/mq sync mirror` prints the plan — which sets would be updated, which created,
+  which of this character's loadouts the template does not define, and which layout
+  it would end on — but writes nothing yet, and reports an extra loadout rather
+  than deleting it;
 - applying **talents**, which needs the import `entries` list rather than the
   string (`C_ClassTalents.ImportLoadout` takes `{ nodeID, ranksGranted,
   ranksPurchased, selectionEntryID }` rows — readable on the template character via

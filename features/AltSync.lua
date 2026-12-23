@@ -2949,6 +2949,192 @@ function Sync:Loadouts()
     end
 end
 
+-- The saved loadouts this character has for a spec, as rows a mirror plan is
+-- built from. Read fresh every time: a cached list is how a mirror would write
+-- into a loadout the player has since renamed or deleted.
+local function OwnLoadouts(specID)
+    local ok, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if not ok or type(configIDs) ~= "table" then
+        return nil
+    end
+
+    local rows = {}
+    for _, configID in ipairs(configIDs) do
+        local name, shared = ConfigMeta(configID)
+        rows[#rows + 1] = {
+            configID = configID,
+            name = name,
+            sharedBars = shared,
+            key = name and name:lower() or nil,
+        }
+    end
+    return rows
+end
+
+-- What mirroring this class's sets onto this character would do.
+--
+-- Pure: it takes the stored sets and this character's own loadouts and answers
+-- with three lists, so the decision is testable without a client.
+--
+--   actions   one per stored set, in the order the template stores them
+--             (alphabetical by name): { kind = "update" | "create" | "skip",
+--             setKey, name, configID?, sharedBars? }
+--   extras    this character's loadouts that match no set, reported and left
+--             alone: they are usually what is left of a former set, and deleting
+--             them is a talent-UI decision, not a side effect of a bar sync
+--   activate  the action to finish on: the loadout the talent UI has selected
+--             when it is one of the sets, else the first set
+--
+-- A set and a loadout are matched by name, because a config ID belongs to one
+-- character and a name is the only thing both sides can agree on (see SetKeyOf).
+-- A set with no name to create a loadout from is "skip" rather than an invented
+-- name, and a second loadout carrying a name a set already claimed is an extra:
+-- two loadouts cannot both be that set's target.
+function Sync:PlanMirror(sets, keys, loadouts, selectedID)
+    local actions, byKey = {}, {}
+
+    for _, key in ipairs(keys or {}) do
+        local record = sets and sets[key]
+        if type(record) == "table" then
+            local stored = type(record.setName) == "string" and record.setName ~= "" and record.setName or nil
+            local sharedBars
+            if type(record.loadout) == "table" then
+                -- Not `and ... or nil`: a shared set is `false`, and `false or nil`
+                -- would lose it.
+                sharedBars = record.loadout.sharedBars
+            end
+            local action = {
+                setKey = key,
+                -- The player's own name, never the key: a loadout called "raid"
+                -- because the key is lowercased would be a name nobody chose.
+                name = stored,
+                sharedBars = sharedBars,
+            }
+            action.kind = stored and "create" or "skip"
+            actions[#actions + 1] = action
+            byKey[key] = action
+        end
+    end
+
+    local extras = {}
+    for _, loadout in ipairs(loadouts or {}) do
+        local action = loadout.key and byKey[loadout.key]
+        if action and action.name and not action.configID then
+            action.kind = "update"
+            action.configID = loadout.configID
+            action.targetSharedBars = loadout.sharedBars
+        else
+            extras[#extras + 1] = loadout
+        end
+    end
+
+    local activate
+    for _, action in ipairs(actions) do
+        if selectedID and action.kind == "update" and action.configID == selectedID then
+            activate = action
+            activate.keptSelection = true
+        end
+    end
+    if not activate then
+        for _, action in ipairs(actions) do
+            if action.kind ~= "skip" then
+                activate = action
+                break
+            end
+        end
+    end
+    return actions, extras, activate
+end
+
+-- Read-only, and the honest first half of mirroring: what would be created,
+-- what would be overwritten, what is left alone, and which loadout the character
+-- would end up on. Nothing here writes, so it is safe to run at any time and on
+-- any character.
+function Sync:Mirror()
+    local db = Db()
+    local classFile = ClassFile()
+    if not db or not classFile then
+        ns:Print("saved variables are not ready")
+        return
+    end
+
+    local specIndex = CurrentSpec()
+    if not specIndex then
+        ns:Print("cannot identify this character's spec")
+        return
+    end
+
+    local sets, keys = StoredSets(db, classFile, specIndex)
+    if not sets then
+        -- A mirror copies what the template holds. With nothing stored the only
+        -- useful answer is how to fill it, so this is not a failure.
+        ns:Print(("alt sync mirror: nothing stored for %s spec %s, so there is nothing to mirror"):format(
+            classFile, Describe(specIndex)))
+        ns:Print(("  log the template character in, switch it to spec %s and play each of its loadouts once; each one is captured"):format(
+            Describe(specIndex)))
+        return
+    end
+
+    -- Two ways to the same number, and the wrong one answers "no loadouts"
+    -- silently, so the ID is asked for the way `/mq sync loadouts` asks for it.
+    local specID, specName = SpecInfo(specIndex)
+    specID = CurrentSpecID(specIndex) or specID
+    if not specID then
+        ns:Print("cannot identify this character's spec ID, so its loadouts cannot be listed")
+        return
+    end
+
+    local loadouts = OwnLoadouts(specID)
+    if not loadouts then
+        ns:Print("this client cannot list this character's talent loadouts (C_ClassTalents.GetConfigIDsBySpecID)")
+        return
+    end
+
+    local actions, extras, activate = Sync:PlanMirror(sets, keys, loadouts, SelectedSavedConfigID(specID))
+
+    ns:Print(("alt sync mirror: %s spec %s (%s%s) onto this character"):format(
+        classFile, Describe(specIndex), DescribeSpecID(specID), specName and (" " .. specName) or ""))
+
+    for _, action in ipairs(actions) do
+        if action.kind == "update" then
+            local bars = ""
+            if type(action.targetSharedBars) == "boolean" and type(action.sharedBars) == "boolean"
+                and action.targetSharedBars ~= action.sharedBars then
+                bars = (", bars: this loadout %s, the template's set %s"):format(
+                    action.targetSharedBars and "shares them" or "keeps its own",
+                    action.sharedBars and "shares them" or "keeps its own")
+            end
+            ns:Print(("  %s [%d] - update: talents and bars as the template has them%s"):format(
+                action.name, action.configID, bars))
+        elseif action.kind == "create" then
+            ns:Print(("  %s - create: a new loadout with the template's set on it"):format(action.name))
+        else
+            ns:Print(("  %s - skipped: the set has no loadout name to create; name it on the template character"):format(
+                action.name or DescribeSet(sets[action.setKey], action.setKey)))
+        end
+    end
+
+    for _, loadout in ipairs(extras) do
+        ns:Print(("  not in the template: \"%s\" [%d] - left alone; delete it in the talent UI if it is a leftover"):format(
+            loadout.name or "unnamed", loadout.configID))
+    end
+
+    if activate then
+        local how = ""
+        if activate.kind == "update" then
+            if activate.keptSelection then
+                how = " (the talent UI selection, kept)"
+            end
+        else
+            how = " (created here, because the talent UI selection is not one of the sets)"
+        end
+        ns:Print(("  would end on: %s%s"):format(activate.name, how))
+    end
+
+    ns:Print("  read-only plan: nothing was written; the write path is not built yet")
+    ns:Print("  when it writes: bars and macros from the set, talents imported as far as this character's level allows")
+end
+
 local HELP = {
     "probe                - report whether bars, macros and talents are readable",
     "template             - make this character the template for its class",
@@ -2962,6 +3148,7 @@ local HELP = {
     "bars                 - which bars a template covers (show, or set: 1 2 3)",
     "slots                - every action slot by bar, to match the UI to slot numbers",
     "loadouts             - this spec's talent loadouts and which bar set each uses",
+    "mirror               - what mirroring this class's sets here would do (read-only)",
 }
 
 local function PrintHelp()
@@ -3028,6 +3215,8 @@ ns:NewFeature({
                 Sync:Roles()
             elseif verb == "loadouts" then
                 Sync:Loadouts()
+            elseif verb == "mirror" then
+                Sync:Mirror()
             else
                 PrintHelp()
             end

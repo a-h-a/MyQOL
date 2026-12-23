@@ -2447,6 +2447,144 @@ do
 end
 
 --------------------------------------------------------------------------
+-- Alt sync: what a mirror of the template's sets would do
+--
+-- Decided with the owner: a mirror is not a guess between layouts. It is one
+-- plan per class and spec, read from the template's sets and this character's
+-- own loadouts, and it is printed before anything is written. These checks pin
+-- that plan down, because the write path will act on exactly this list.
+--------------------------------------------------------------------------
+
+do
+    -- Reuses the outer namespace instead of declaring one: this chunk is at Lua
+    -- 5.1's 200-local limit.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = 25754,
+        configIDs = { 9, 11 },
+        configInfo = {
+            [25754] = { name = "Shadow", usesSharedActionBars = false },
+            [9] = { name = "Raid", usesSharedActionBars = false },
+            [11] = { name = "Other", usesSharedActionBars = true },
+        },
+        importString = string.rep("R", 105),
+        importStrings = { [9] = string.rep("R", 105), [11] = string.rep("O", 105) },
+        serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    -- The template's two sets, as a capture would file them: named after the
+    -- loadout each was captured on, with its own bar set.
+    ns.db.sync.templates.HUNTER = { [1] = {
+        ["m+"] = {
+            setName = "M+",
+            bars = { [1] = { type = "spell", id = 133 } },
+            loadout = { name = "M+", savedLoadout = true, sharedBars = false },
+        },
+        raid = {
+            setName = "Raid",
+            bars = { [1] = { type = "spell", id = 133 } },
+            loadout = { name = "Raid", savedLoadout = true, sharedBars = false },
+        },
+    } }
+
+    -- Scenario A2: the alt has Raid (selected) and a leftover nobody stored.
+    local actions, extras, activate = ns.AltSync:PlanMirror(
+        ns.db.sync.templates.HUNTER[1], { "m+", "raid" },
+        {
+            { configID = 9, name = "Raid", key = "raid", sharedBars = false },
+            { configID = 11, name = "Other", key = "other", sharedBars = true },
+        }, 9)
+    check(#actions == 2, "one action per stored set", #actions)
+    check(actions[1].kind == "create" and actions[1].name == "M+",
+        "a set with no loadout here is created", actions[1] and actions[1].name)
+    check(actions[2].kind == "update" and actions[2].configID == 9,
+        "a set with a matching loadout is updated in place",
+        actions[2] and actions[2].configID)
+    check(#extras == 1 and extras[1].name == "Other",
+        "a loadout the template does not have is reported, not overwritten",
+        extras[1] and extras[1].name)
+    check(activate and activate.name == "Raid" and activate.keptSelection,
+        "the plan ends on the loadout the talent UI has selected",
+        activate and activate.name)
+
+    -- Nobody is selected: the plan still names the loadout it would end on.
+    actions, extras, activate = ns.AltSync:PlanMirror(
+        ns.db.sync.templates.HUNTER[1], { "m+", "raid" },
+        { { configID = 11, name = "Other", key = "other", sharedBars = true } }, nil)
+    check(#actions == 2 and #extras == 1, "both sets are created when none exists here",
+        #actions .. "/" .. #extras)
+    check(activate and activate.name == "M+",
+        "with nothing selected the plan names the first set in template order",
+        activate and activate.name)
+
+    -- A set with no name of its own cannot become a loadout: skipped, never
+    -- invented, and never chosen as the one to end on.
+    actions, extras, activate = ns.AltSync:PlanMirror({
+        active = { bars = {}, setName = nil },
+        raid = { setName = "Raid", bars = {}, loadout = { sharedBars = false } },
+    }, { "active", "raid" }, {}, nil)
+    check(actions[1].kind == "skip", "a nameless set is skipped", actions[1].kind)
+    check(activate and activate.name == "Raid",
+        "a skipped set is not what the plan ends on", activate and activate.name)
+
+    -- Two loadouts with the same name: the first is the target, the second is an
+    -- extra, because a set has exactly one home.
+    actions, extras = ns.AltSync:PlanMirror({
+        raid = { setName = "Raid", bars = {}, loadout = { sharedBars = false } },
+    }, { "raid" }, {
+        { configID = 5, name = "Raid", key = "raid", sharedBars = false },
+        { configID = 6, name = "Raid", key = "raid", sharedBars = false },
+    }, nil)
+    check(actions[1].kind == "update" and actions[1].configID == 5,
+        "the first loadout with the set's name is the one updated", actions[1].configID)
+    check(#extras == 1 and extras[1].configID == 6,
+        "a second loadout with the same name is left alone", extras[1] and extras[1].configID)
+
+    -- The command itself: read-only, and it says what it would do.
+    Wow.talents.lastSelectedConfigID = 9
+    Wow.clearMessages()
+    ns.HandleCommand("sync mirror")
+    local out = Wow.output()
+    check(out:find("alt sync mirror: HUNTER spec 1", 1, true),
+        "the plan names the class and spec it would mirror", out)
+    check(out:find('  M+ - create: a new loadout', 1, true),
+        "a set missing here is reported as a create", out)
+    check(out:find("  Raid [9] - update:", 1, true),
+        "a loadout matching a set is reported as an update", out)
+    check(out:find('  not in the template: "Other" [11] - left alone', 1, true),
+        "a loadout outside the template is reported and left alone", out)
+    check(out:find("  would end on: Raid (the talent UI selection, kept)", 1, true),
+        "the plan says which loadout it would leave active", out)
+    check(out:find("read-only plan", 1, true),
+        "the plan says it wrote nothing", out)
+    check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
+        "a read-only plan leaves the stored sets untouched")
+
+    -- The bar-set difference is worth a word: a loadout that shares the spec's
+    -- bars cannot keep a set of its own.
+    Wow.talents.configInfo[9].usesSharedActionBars = true
+    Wow.clearMessages()
+    ns.HandleCommand("sync mirror")
+    check(Wow.output():find("bars: this loadout shares them, the template's set keeps its own", 1, true),
+        "a bar-set mismatch is reported", Wow.output())
+
+    -- Nothing stored for this spec: the answer is how to fill it, not a plan.
+    Wow.talents.configInfo[9].usesSharedActionBars = false
+    ns.db.sync.templates.HUNTER[1] = nil
+    Wow.clearMessages()
+    ns.HandleCommand("sync mirror")
+    check(Wow.output():find("nothing stored for HUNTER spec 1", 1, true),
+        "an empty template says there is nothing to mirror", Wow.output())
+    check(Wow.output():find("play each of its loadouts once", 1, true),
+        "and says how the template gets filled", Wow.output())
+end
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 
