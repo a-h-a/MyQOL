@@ -24,3 +24,6 @@ wow-ui-source
 
 # Local skill symlink (third-party, not shipped)
 .agents/
+
+# Local review notes, kept out of the repository on purpose
+review.md
