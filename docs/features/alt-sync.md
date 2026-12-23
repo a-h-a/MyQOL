@@ -13,6 +13,12 @@ workflow:
 | Bars and macros | MySlot | the mechanical slot-by-slot porting | no manual export/import: the template is keyed by class and found automatically |
 | Keybinds | MySlot | — | dropped; keybinds are account-wide in retail, so there is nothing per-character to sync |
 
+The behaviour this feature owes the owner is written as numbered scenarios in
+[alt-sync-scenarios](alt-sync-scenarios.md): assign the template character, capture
+every layout of it, mirror the class's layouts onto an alt (including creating and
+deleting talent loadouts), and re-apply on level-up. That file also marks which of
+those exist today and which are still specification; this file is the "why".
+
 ## Shape
 
 ```
@@ -638,6 +644,20 @@ Never run in game, so treat as unproven:
 - **Whether a loadout that keeps its own bars really swaps a different set in**:
   switch to it, run `/mq sync slots` and compare the `synced bars signature` with
   the working set's. Two different signatures means private sets are real.
+
+### Not implemented yet
+
+The scenarios in [alt-sync-scenarios](alt-sync-scenarios.md) are the target. These
+parts of it do not exist yet, and none of them is claimed as working:
+
+- mirroring talent **loadouts** onto an alt (create, rename, delete, activate);
+- applying **talents**, which needs the import `entries` list rather than the
+  string (`C_ClassTalents.ImportLoadout` takes `{ nodeID, ranksGranted,
+  ranksPurchased, selectionEntryID }` rows — readable on the template character via
+  `C_Traits.GetTreeNodes` + `C_Traits.GetNodeInfo`, which is why no import-string
+  decoder is needed);
+- re-applying a layout on `PLAYER_LEVEL_UP`;
+- removing a set when its loadout is deleted on the template character.
 
 ### Still to check in-game
 
