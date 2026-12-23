@@ -393,7 +393,7 @@ these two options gets picked:
 | `/mq sync show` | sets stored for this class, by spec and set name: slots, signature, age, and the loadout each was captured on |
 | `/mq sync diff [set]` | what apply would change on this character, slot by slot, without doing it |
 | `/mq sync apply [set]` | put one of this class's sets on this character (bars 1–3, macros); no name = the set named after this character's live loadout |
-| `/mq sync undo` | put back the bars the last apply replaced (one deep, per character). Refuses on a different spec than the apply ran on, and a refused undo keeps the snapshot so it can be retried |
+| `/mq sync undo` | put back the bars the last apply replaced (one deep, per character). Refuses on a different spec than the apply ran on; a refused undo and a *partially* applied restore both keep the snapshot so they can be retried, and a snapshot of empty bars is restored as empty rather than refused |
 | `/mq sync follow` | toggle applying the template automatically on a real login. Zoning, instance transitions and `/reload` never apply: those are moments the player is looking at their own bars |
 | `/mq sync roles` | where every stored template puts its interrupt, across classes (see [alt-sync-roles](alt-sync-roles.md)) |
 | `/mq sync slots` | every action slot, bar by bar, read-only — matches what you see in Edit Mode to slot numbers, and ends with a signature over the synced bars to compare after switching loadout or spec |

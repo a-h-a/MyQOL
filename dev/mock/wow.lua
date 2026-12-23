@@ -58,6 +58,7 @@ local Wow = {
     cursor = nil,
     itemCounts = {},             -- itemID -> how many the character carries
     refusedPickups = {},         -- spellID -> true: the client will not pick it up
+    refusedSlots = {},           -- slot -> true: the click is accepted but the slot does not change
     playerLevel = 80,
     specIndex = 1,
     specName = "Beast Mastery",
@@ -561,6 +562,13 @@ function Wow.install()
     _G.PlaceAction = function(slot)
         local cursor = Wow.cursor
         if not cursor or slot < 1 or slot > 72 then
+            return
+        end
+        -- A write the client accepts without landing: the cursor is consumed and
+        -- the slot keeps what it had, which is what "landed wrong" reports look
+        -- like in game.
+        if Wow.refusedSlots and Wow.refusedSlots[slot] then
+            Wow.cursor = nil
             return
         end
         Wow.actionBar[slot] = { type = cursor.kind, id = cursor.id, subType = cursor.subType }

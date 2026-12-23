@@ -3109,6 +3109,215 @@ do
 end
 
 --------------------------------------------------------------------------
+-- Alt sync: follow-up regressions
+--
+-- Four gaps the first review round left open: an unnamed capture was refused as
+-- a collision with the very set it had just joined, undo could not restore a
+-- legitimately empty bar snapshot, a partially applied restore consumed its
+-- snapshot, and CanWrite still compared client answers before checking them for
+-- secrecy.
+--------------------------------------------------------------------------
+
+do
+    -- Reuses the outer namespace instead of declaring one: this chunk is at Lua
+    -- 5.1's 200-local limit.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.specIndex = 1
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = 25754,
+        configIDs = { 9 },
+        configInfo = {
+            [25754] = { name = "Shadow", usesSharedActionBars = false },
+            [9] = { name = "Raid", usesSharedActionBars = false },
+        },
+        -- The live talents match no saved loadout and nothing is selected, so a
+        -- capture cannot name itself.
+        importString = string.rep("A", 105),
+        importStrings = { [9] = string.rep("B", 105) },
+        serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    -- A set captured earlier on the Raid loadout, holding the layout now live.
+    ns.db.sync.templates.HUNTER = { [1] = { raid = {
+        capturedAt = 100, setKey = "raid", setName = "Raid",
+        specIndex = 1, specID = 253,
+        pages = { 1, 6, 5 },
+        bars = { [1] = { type = "spell", id = 133 } },
+        macros = {},
+        loadout = { configID = 9, name = "Raid", savedLoadout = true, sharedBars = false },
+        talents = { importString = string.rep("A", 105), specID = 253 },
+    } } }
+
+    local joined, message = ns.AltSync:Capture("manual")
+    check(joined ~= nil, "an unnamed capture is not refused as a collision", message)
+    check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil and setOf(ns.db, "HUNTER", 1, "shadow") == nil,
+        "and it joins the set holding its layout instead of filing a second set")
+    check(setOf(ns.db, "HUNTER", 1, "raid").loadout.configID == 9,
+        "and the set keeps the loadout stamp it was captured on",
+        setOf(ns.db, "HUNTER", 1, "raid").loadout.configID)
+
+    -- A capture that does claim a name still replaces its own set, and the
+    -- revision it keeps is a whole record rather than just the bars.
+    Wow.talents.lastSelectedConfigID = 9
+    Wow.talents.importStrings[9] = string.rep("A", 105)
+    Wow.actionBar = { [1] = { type = "spell", id = 8092 } }
+    local recaptured, recaptureMessage = ns.AltSync:Capture("manual")
+    check(recaptured ~= nil, "a named capture onto its own set is stored", recaptureMessage)
+
+    local previous = setOf(ns.db, "HUNTER", 1, "raid").previous
+    check(previous ~= nil, "a changed layout keeps one previous revision")
+    check(previous and previous.setKey == "raid" and previous.setName == "Raid"
+        and previous.specID == 253 and type(previous.pages) == "table"
+        and type(previous.loadout) == "table" and previous.loadout.configID == 9,
+        "and that revision carries the pages, spec and loadout stamp too")
+    check(previous and previous.bars[1] and previous.bars[1].id == 133,
+        "including the bars it replaced", previous and previous.bars[1] and previous.bars[1].id)
+end
+
+do
+    -- Undo restores a legitimately empty snapshot; a template may still not be one.
+    ns = freshLoad()
+    Wow.playerName = "Alt"
+    Wow.playerClass = "HUNTER"
+    Wow.specIndex = 1
+    Wow.actionBar = {}
+    Wow.talents = {
+        activeConfigID = nil, configIDs = {}, configInfo = {},
+        importString = "", importStrings = {}, serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    ns.db.sync.templates.HUNTER = { [1] = { active = {
+        capturedAt = 100, setKey = "active",
+        specIndex = 1, specID = 253,
+        pages = { 1, 6, 5 },
+        bars = { [1] = { type = "spell", id = 133 } },
+        macros = {},
+    } } }
+
+    local emptyReport, emptyReason = ns.AltSync:Apply({ bars = {}, pages = { 1, 6, 5 } })
+    check(emptyReport == nil and tostring(emptyReason):find("empty", 1, true),
+        "apply still refuses an empty template", emptyReason)
+
+    Wow.clearMessages()
+    ns.HandleCommand("sync apply")
+    local snapshot = ns.db.sync.undo["Alt-TestRealm"]
+    check(snapshot ~= nil and type(snapshot.bars) == "table" and next(snapshot.bars) == nil,
+        "an apply over empty bars snapshots that emptiness", Wow.output())
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == 133, "and the template landed")
+
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(not Wow.actionBar[1], "undo clears what the apply placed",
+        Wow.actionBar[1] and Wow.actionBar[1].id)
+    check(ns.db.sync.undo["Alt-TestRealm"] == nil, "and a completed restore drops the snapshot")
+    check(not Wow.output():find("apply refused", 1, true),
+        "without refusing the empty snapshot", Wow.output())
+end
+
+do
+    -- A restore that only partly takes keeps its snapshot, so it can be retried.
+    ns = freshLoad()
+    Wow.playerName = "Alt"
+    Wow.playerClass = "HUNTER"
+    Wow.specIndex = 1
+    Wow.actionBar = {
+        [1] = { type = "spell", id = 8940 },
+        [61] = { type = "spell", id = 8921 },
+    }
+    Wow.talents = {
+        activeConfigID = nil, configIDs = {}, configInfo = {},
+        importString = "", importStrings = {}, serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    ns.db.sync.templates.HUNTER = { [1] = { active = {
+        capturedAt = 100, setKey = "active",
+        specIndex = 1, specID = 253,
+        pages = { 1, 6, 5 },
+        bars = {
+            [1] = { type = "spell", id = 133 },
+            [61] = { type = "spell", id = 8092 },
+        },
+        macros = {},
+    } } }
+
+    ns.HandleCommand("sync apply")
+    check(ns.db.sync.undo["Alt-TestRealm"] ~= nil, "the apply is remembered")
+
+    -- The client accepts the click on slot 61 but the slot does not change.
+    Wow.refusedSlots = { [61] = true }
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(Wow.output():find("did not take", 1, true), "a partial restore says so", Wow.output())
+    check(ns.db.sync.undo["Alt-TestRealm"] ~= nil, "and keeps the snapshot")
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == 8940,
+        "the part that took is restored", Wow.actionBar[1] and Wow.actionBar[1].id)
+    -- The slot was cleared before the write failed, so it is empty rather than
+    -- holding either action; that ordering is worth its own look, not a silence.
+    check(not Wow.actionBar[61], "and the slot that did not take is left empty",
+        Wow.actionBar[61] and Wow.actionBar[61].id)
+
+    Wow.refusedSlots = {}
+    Wow.clearMessages()
+    ns.HandleCommand("sync undo")
+    check(Wow.actionBar[61] and Wow.actionBar[61].id == 8921,
+        "the retry completes the restore", Wow.actionBar[61] and Wow.actionBar[61].id)
+    check(ns.db.sync.undo["Alt-TestRealm"] == nil, "and then drops the snapshot")
+end
+
+do
+    -- CanWrite checks secrecy before comparing, truthiness included.
+    ns = freshLoad()
+    Wow.playerName = "Alt"
+    Wow.playerClass = "HUNTER"
+    Wow.specIndex = 1
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = nil, configIDs = {}, configInfo = {},
+        importString = "", importStrings = {}, serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    ns.db.sync.templates.HUNTER = { [1] = { active = {
+        capturedAt = 100, setKey = "active",
+        specIndex = 1, specID = 253,
+        pages = { 1, 6, 5 },
+        bars = { [1] = { type = "spell", id = 8092 } },
+        macros = {},
+    } } }
+
+    local originalIsSecret = _G.issecretvalue
+    local originalCombat = _G.InCombatLockdown
+    Wow.secret = "secret-combat-answer"
+    _G.issecretvalue = function(value)
+        return value == Wow.secret
+    end
+    _G.InCombatLockdown = function()
+        return Wow.secret
+    end
+
+    Wow.clearMessages()
+    ns.HandleCommand("sync apply")
+    check(Wow.output():find("would not say whether this character is in combat", 1, true),
+        "a secret combat answer refuses the write instead of being compared", Wow.output())
+    check(Wow.actionBar[1] and Wow.actionBar[1].id == 133, "and nothing was written",
+        Wow.actionBar[1] and Wow.actionBar[1].id)
+
+    _G.InCombatLockdown = originalCombat
+    _G.issecretvalue = originalIsSecret
+    Wow.secret = nil
+end
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 

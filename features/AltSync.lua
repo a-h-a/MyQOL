@@ -1534,9 +1534,14 @@ function Sync:Capture(source)
 
     -- The set key is the loadout's name, so a name two loadouts share is a key two
     -- sets would share. Overwriting the one already stored would destroy another
-    -- loadout's layout and leave this config filed under two names, so the capture
-    -- is refused and the player is told to rename one of them.
-    if existing and type(loadout) == "table" and type(loadout.configID) == "number"
+    -- loadout's layout and leave this config filed under two names, so a capture
+    -- that *claims* a name is refused and the player is told to rename one of them.
+    --
+    -- A capture that cannot name its loadout claims nothing. It was filed under a
+    -- set that already holds its layout above, and the config ID it carries is the
+    -- working config's — comparing that against the set's loadout ID would refuse
+    -- every such join, which is the opposite of what the join is for.
+    if namedSaved and existing and type(loadout.configID) == "number"
         and type(existing.loadout) == "table" and type(existing.loadout.configID) == "number"
         and existing.loadout.configID ~= loadout.configID then
         return nil, ("two loadouts are named %s (configs %d and %d); rename one in the talent UI so their sets stay apart"):format(
@@ -2056,10 +2061,22 @@ end
 -- before anything is written at all.
 
 local function CanWrite()
-    if InCombatLockdown and InCombatLockdown() then
+    -- Every answer is checked for secrecy before it is compared, truthiness
+    -- included, and an answer the client will not give is a refusal rather than
+    -- an assumption that the way is clear.
+    local combatOk, inCombat = Call(InCombatLockdown)
+    if combatOk and Util.IsSecret(inCombat) then
+        return false, "the client would not say whether this character is in combat"
+    end
+    if combatOk and inCombat then
         return false, "in combat"
     end
-    if UnitHasVehicleUI and UnitHasVehicleUI("player") then
+
+    local vehicleOk, hasVehicle = Call(UnitHasVehicleUI, "player")
+    if vehicleOk and Util.IsSecret(hasVehicle) then
+        return false, "the client would not say whether this character is in a vehicle"
+    end
+    if vehicleOk and hasVehicle then
         return false, "in a vehicle"
     end
 
@@ -2074,7 +2091,7 @@ local function CanWrite()
     end
 
     local ok, cursorType = Call(GetCursorInfo)
-    if ok and cursorType ~= nil and not Util.IsSecret(cursorType) then
+    if ok and not Util.IsSecret(cursorType) and cursorType ~= nil then
         return false, "something is on the cursor; drop it first"
     end
     return true
@@ -2347,13 +2364,19 @@ end
 -- Applies a stored record to this character's active spec. Returns the report,
 -- or nil plus the reason the run was refused before any write happened. The
 -- pre-run bars and macros travel in the report, which is what `undo` restores.
-function Sync:Apply(record)
+function Sync:Apply(record, options)
     local canWrite, reason = CanWrite()
     if not canWrite then
         return nil, reason
     end
-    if type(record) ~= "table" or type(record.bars) ~= "table" or next(record.bars) == nil then
-        -- An empty slot map would plan a clear for every slot this character has.
+    if type(record) ~= "table" or type(record.bars) ~= "table" then
+        return nil, "the stored template is empty"
+    end
+    if next(record.bars) == nil and not (options and options.allowEmpty) then
+        -- An empty slot map would plan a clear for every slot this character has,
+        -- so a template may not be empty. `undo` is the exception: its snapshot was
+        -- read off this character, and "these slots were empty" is a state worth
+        -- restoring rather than a corrupt record.
         return nil, "the stored template is empty"
     end
 
@@ -2718,7 +2741,7 @@ local function Save()
     -- the template owner.
     local record, message = Sync:Capture("manual")
     if not record then
-        ns:Print("capture failed: " .. tostring(message))
+        ns:Print("capture failed: " .. Describe(message))
         return
     end
     db.owners[classFile] = charKey
@@ -2759,7 +2782,7 @@ local function Claim()
             Describe(record.specIndex), message, record.filled or 0,
             DescribeLoadout(record.loadout)))
     else
-        ns:Print("capture failed: " .. tostring(message))
+        ns:Print("capture failed: " .. Describe(message))
     end
 end
 
@@ -2788,10 +2811,10 @@ local function ApplyRecord(record, heading, options)
     local quiet = options and options.quiet
     local remember = not (options and options.remember == false)
 
-    local report, reason = Sync:Apply(record)
+    local report, reason = Sync:Apply(record, options)
     if not report then
         if not quiet then
-            ns:Print("apply refused: " .. tostring(reason))
+            ns:Print("apply refused: " .. Describe(reason))
         end
         return nil, reason
     end
@@ -2861,10 +2884,20 @@ local function Undo()
         pages = snapshot.pages,
     }
     local report = ApplyRecord(before, ("alt sync undo: bars as they were %s"):format(
-        DescribeAge(snapshot.at)), { remember = false })
-    if report then
-        db.undo[charKey] = nil
+        DescribeAge(snapshot.at)), { remember = false, allowEmpty = true })
+    if not report then
+        return
     end
+
+    if report.failed > 0 then
+        -- Part of the restore did not take. Keeping the snapshot means the next
+        -- undo retries the whole restore instead of forgetting what was there.
+        ns:Print(("  %d slot(s) did not take, so the snapshot is kept; run /mq sync undo again to retry"):format(
+            report.failed))
+        return
+    end
+
+    db.undo[charKey] = nil
 end
 -- Which rows a template covers. Asked for in bar numbers, because that is what
 -- Edit Mode shows and what the player is looking at; stored as action pages,
@@ -3494,7 +3527,7 @@ function Sync:Import(wanted)
 
     local canWrite, writeReason = CanWrite()
     if not canWrite then
-        ns:Print("alt sync import refused: " .. tostring(writeReason))
+        ns:Print("alt sync import refused: " .. Describe(writeReason))
         return
     end
 
@@ -3502,9 +3535,9 @@ function Sync:Import(wanted)
     -- system being editable at all (rated PvP, a spec still settling), and
     -- CanChangeTalents covers changing it right now.
     local editOk, canEdit, editError = Call(C_ClassTalents and C_ClassTalents.CanEditTalents)
-    if editOk and canEdit == false then
+    if editOk and not Util.IsSecret(canEdit) and canEdit == false then
         ns:Print(("alt sync import refused: the client will not edit talents now%s"):format(
-            editError and (": " .. tostring(editError)) or ""))
+            editError and (": " .. Describe(editError)) or ""))
         return
     end
 
@@ -3512,7 +3545,7 @@ function Sync:Import(wanted)
         C_ClassTalents and C_ClassTalents.CanChangeTalents)
     if changeOk and not Util.IsSecret(canChange) and canChange == false then
         ns:Print(("alt sync import refused: the client will not change talents now%s"):format(
-            changeError and (": " .. tostring(changeError)) or ""))
+            changeError and (": " .. Describe(changeError)) or ""))
         return
     end
 
@@ -3541,7 +3574,7 @@ function Sync:Import(wanted)
 
     local entries, entryReason = Sync:ImportEntries(nodes, liveConfigID)
     if not entries then
-        ns:Print("alt sync import refused: " .. tostring(entryReason))
+        ns:Print("alt sync import refused: " .. Describe(entryReason))
         return
     end
 
@@ -3590,7 +3623,7 @@ function Sync:Import(wanted)
         ns:Print(("  %s%s"):format(
             ready and "loaded it: the talents on this character are the set's now"
                 or ("the client is committing it (%s)"):format(Describe(result)),
-            loadError and (", " .. tostring(loadError)) or ""))
+            loadError and (", " .. Describe(loadError)) or ""))
         ns:Print(("  its bars follow with /mq sync apply %s"):format(name))
     end
 
