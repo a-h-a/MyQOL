@@ -193,11 +193,22 @@ own bars is two sets even when the slots look alike. The stamp of the *stored*
 record decides "unnamed", never a live query, because a capture at logout cannot
 ask the client anything.
 
-**Capture is automatic.** The template character's data is captured on
-`PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on `PLAYER_TALENT_UPDATE`
-/ `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes talents and bars
-together, so that is the moment a new set appears and the moment an existing one
-can be relabelled. Logout alone is not enough: bars are per spec, and only the
+**Capture is automatic, and the wait is measured.** The template character's data
+is captured on `PLAYER_LOGOUT`, on `PLAYER_SPECIALIZATION_CHANGED`, and on
+`PLAYER_TALENT_UPDATE` / `TRAIT_CONFIG_UPDATED` — loading a talent loadout changes
+talents and bars together, so that is the moment a new set appears and the moment
+an existing one can be relabelled. There is no "capture all layouts" command: the
+sweep that switched loadouts by API was removed (see above), so a set is filled by
+*playing* it. From a clean state that means activating each layout once, which is
+the same gesture you use whenever you edit one, and that gesture is the hook.
+
+The capture does not fire on a fixed delay. It polls what it would file — synced
+slots, talents, spec, loadout answers — every 0.5 s and fires when two reads in a
+row agree, capped at 10 s. A fixed 2 s wait was measured to be too short: a loadout
+applied live had its talent commit land about four seconds after the call, and the
+sweep that read at two seconds read the layout it was leaving. One wait is kept
+pending at a time, because a single switch asks twice (`PLAYER_TALENT_UPDATE` and
+`TRAIT_CONFIG_UPDATED`) and the wait polls the live state anyway. Logout alone is not enough: bars are per spec, and only the
 active spec is readable, so a character that never logs out in its off-spec would
 keep a stale template for it. Similarly only the active *loadout* is readable, so
 a set is filled while it runs — on the template character, activate the loadout,
@@ -297,7 +308,8 @@ an existing one by name and body before anything is created.
   `C_EditMode.GetLayouts()` on `PLAYER_SPECIALIZATION_CHANGED` and announces the
   layout change (`Blizzard_EditMode/Shared/EditModeManager.lua`). That is why a
   template is keyed per class *and* spec index, and why capture after a spec
-  change waits 2 s for the server to swap the bars.
+  change or a loadout load waits for the bars to stop changing (see "the wait is
+  measured" below).
 - **Slots 1-12 are page-driven, the multi-bars are not.** There is one set of
   `NUM_ACTIONBAR_PAGES * NUM_ACTIONBAR_BUTTONS` slots; a button reads slot
   `(page - 1) * 12 + button`. `ActionBarController_UpdateAll`

@@ -23,11 +23,6 @@ local Util = ns.Util
 
 local FEATURE = "alt-sync"
 
--- A spec change fires before the client has swapped the bars, so the capture
--- is deferred; capturing immediately would file the old spec's bars under the
--- new spec's key.
-local SPEC_CAPTURE_DELAY = 2
-
 local Sync = {}
 ns.AltSync = Sync
 
@@ -1441,18 +1436,73 @@ local function RememberCurrentSpec()
     end
 end
 
--- A spec change or a loadout load is reported before the bars are swapped, so
--- the capture waits for the client to settle; Capture() still re-checks the spec
--- it is writing.
+-- A spec change or a loadout load is reported before the bars are swapped, so the
+-- capture waits for the client to settle; Capture() still re-checks the spec it is
+-- writing.
+--
+-- "Settle" is measured, not guessed: a fixed wait was too short. A loadout applied
+-- live had its talent commit land about four seconds after the call, past the
+-- two-second wait, and the sweep that read at two seconds read the layout it was
+-- leaving. So the wait polls what a capture reads — the synced slots, the talents,
+-- the spec and the loadout answers — and fires when two reads in a row agree. The
+-- cap keeps a layout that genuinely does not change from waiting forever: two
+-- loadouts can hold identical bars, and then only the talents differ.
+local SETTLE_POLL = 0.5
+local SETTLE_MAX_POLLS = 20
+
+-- One string standing for everything a capture would file, so two reads can be
+-- compared. `Describe` is the secret-safe formatter, so a combat read compares as
+-- "secret" rather than raising.
+local function ReadStamp()
+    local bars = SweepBars()
+    local activeOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
+    local stringOk, importString = Call(C_Traits and C_Traits.GenerateImportString, configID)
+    local selectedOk, selectedID = Call(
+        C_ClassTalents and C_ClassTalents.GetLastSelectedSavedConfigID, CurrentSpecID())
+
+    return table.concat({
+        Describe(CurrentSpec()),
+        Describe(Signature(bars)),
+        Describe(activeOk and configID or nil),
+        Describe(stringOk and importString or nil),
+        Describe(selectedOk and selectedID or nil),
+    }, "|")
+end
+
+-- A loadout switch announces itself twice (PLAYER_TALENT_UPDATE and
+-- TRAIT_CONFIG_UPDATED) and a spec change can arrive with it, so one wait is
+-- enough: it polls the live state, which is whatever the client settled on.
+local capturePending = false
+
 local function WaitThenCapture(source)
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
         return
     end
 
-    C_Timer.After(SPEC_CAPTURE_DELAY, function()
-        RememberCurrentSpec()
-        CaptureIfOwner(source)
-    end)
+    -- Nothing to wait for on a character that does not own a template.
+    if not IsOwner(ClassFile()) or capturePending then
+        return
+    end
+
+    capturePending = true
+    local previous
+    local polls = 0
+
+    local function tick()
+        polls = polls + 1
+        local stamp = ReadStamp()
+        if previous == stamp or polls >= SETTLE_MAX_POLLS then
+            capturePending = false
+            RememberCurrentSpec()
+            CaptureIfOwner(source)
+            return
+        end
+
+        previous = stamp
+        C_Timer.After(SETTLE_POLL, tick)
+    end
+
+    C_Timer.After(SETTLE_POLL, tick)
 end
 
 local function ScheduleSpecCapture()

@@ -1190,6 +1190,9 @@ Wow.actionBar = { [1] = { type = "spell", id = 34914 } }
 Wow.clearMessages()
 Wow.fire("PLAYER_SPECIALIZATION_CHANGED", "player")
 check(#Wow.timers == 1, "a spec change defers the capture", #Wow.timers)
+-- The capture waits for the client to settle: one poll to read the state, the
+-- next to see it unchanged.
+Wow.runTimers()
 Wow.runTimers()
 local afterSpec = setOf(ns.db, "HUNTER", 1)
 check(afterSpec.bars[1] and afterSpec.bars[1].id == 34914,
@@ -2156,6 +2159,7 @@ Wow.actionBar = { [2] = { type = "spell", id = 147362 } }
 Wow.fire("PLAYER_TALENT_UPDATE")
 check(#Wow.timers == 1, "a loadout load defers a capture", #Wow.timers)
 Wow.runTimers()
+Wow.runTimers()
 check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil,
     "the deferred capture files the second loadout as its own set",
     setOf(ns.db, "HUNTER", 1, "raid"))
@@ -2368,6 +2372,79 @@ check(Wow.output():find('filed under set "Shadow"', 1, true),
 
 Wow.playerName = "Tester"
 Wow.actionBar = {}
+
+--------------------------------------------------------------------------
+-- Alt sync: waiting for the client to settle
+--
+-- A loadout load is announced before the server swaps the bars and commits the
+-- talents. Measured live, that commit landed about four seconds after the call,
+-- while the capture used to fire at two and read the layout it was leaving. The
+-- capture now polls what it would file and fires when two reads agree.
+--------------------------------------------------------------------------
+
+do
+    -- Reuses the outer namespace instead of declaring one: this chunk is at Lua
+    -- 5.1's 200-local limit.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = 7,
+        configIDs = { 7, 9 },
+        configInfo = {
+            [7] = { name = "Dungeon", usesSharedActionBars = false },
+            [9] = { name = "Raid", usesSharedActionBars = false },
+        },
+        importString = string.rep("A", 105),
+        importStrings = { [7] = string.rep("A", 105), [9] = string.rep("B", 105) },
+        serializationVersion = 2,
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+    ns.db.sync.bars = { 1, 2, 3 }
+    ns.HandleCommand("sync template")
+
+    Wow.fire("PLAYER_TALENT_UPDATE")
+    Wow.runTimers()
+    check(setOf(ns.db, "HUNTER", 1, "raid") == nil,
+        "the first poll reads the state instead of capturing it")
+
+    -- The client lands the swap after the announcement: the second poll sees a
+    -- different state and waits again.
+    Wow.talents.lastSelectedConfigID = 9
+    Wow.talents.importString = string.rep("B", 105)
+    Wow.actionBar = { [2] = { type = "spell", id = 147362 } }
+    Wow.runTimers()
+    check(setOf(ns.db, "HUNTER", 1, "raid") == nil,
+        "a state that is still changing is not captured")
+
+    Wow.runTimers()
+    check(setOf(ns.db, "HUNTER", 1, "raid") ~= nil
+        and setOf(ns.db, "HUNTER", 1, "raid").bars[2].id == 147362,
+        "the settled state is what gets filed",
+        setOf(ns.db, "HUNTER", 1, "raid"))
+
+    -- A client that never settles on its own still gets filed: the cap ends the
+    -- wait instead of dropping the capture.
+    Wow.fire("PLAYER_TALENT_UPDATE")
+    for step = 1, 22 do
+        Wow.actionBar = { [1] = { type = "spell", id = 1000 + step } }
+        Wow.runTimers()
+    end
+    check(setOf(ns.db, "HUNTER", 1, "raid").bars[1]
+        and setOf(ns.db, "HUNTER", 1, "raid").bars[1].id == 1020,
+        "the last poll before the cap is what gets filed",
+        setOf(ns.db, "HUNTER", 1, "raid").bars[1] and setOf(ns.db, "HUNTER", 1, "raid").bars[1].id)
+
+    -- Both PLAYER_TALENT_UPDATE and TRAIT_CONFIG_UPDATED announce a loadout load,
+    -- so a single switch asks twice; one wait is enough, because it polls.
+    Wow.fire("PLAYER_TALENT_UPDATE")
+    Wow.fire("TRAIT_CONFIG_UPDATED")
+    check(#Wow.timers == 1, "a switch announced twice leaves one wait pending", #Wow.timers)
+    Wow.runTimers()
+    Wow.runTimers()
+end
 
 --------------------------------------------------------------------------
 -- Report
