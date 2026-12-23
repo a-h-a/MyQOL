@@ -380,21 +380,24 @@ local function OwningLoadout(specID, liveString)
 end
 
 -- What the character is running, as a loadout-shaped answer: the base config, or
--- the saved loadout whose talents are the live ones. Everything that names a set
--- or compares bar sets goes through this, so "which set am I looking at" is one
--- answer rather than two that disagree.
+-- the saved loadout the client has applied. Everything that names a set or
+-- compares bar sets goes through this, so "which set am I looking at" is one
+-- answer rather than three that disagree.
 --
 -- Two signals, in this order, because they answer different questions:
 --
---   * the talents say whether a loadout *is* what you are running: exact, but any
---     hand edit afterwards breaks the match while the bars stay where they were;
---   * the talent UI's selection says which loadout the client applied, so it
---     survives those edits. It is a preference rather than a proof, so it is used
---     only as a fallback and the stamp says so (`bySelection`).
+--   * the talent UI's selection is what the client itself acts on: on login it
+--     loads that loadout (`SetSelectedSavedConfigID` → `LoadConfigInternal`), and
+--     it survives talent edits made after applying it. A preference rather than a
+--     proof, so the stamp carries `bySelection`.
+--   * the talents say whether a loadout *is* what you are running. Exact in
+--     principle, but measured live it does not hold: a loadout that was applied,
+--     selected, and committed by the client still serialized differently from the
+--     live config, which is why this is the fallback and not the primary answer.
 --
 -- The bars are what this feature copies, and a bar set follows the loadout that
--- was applied, not the exact talent points — which is why the second signal is
--- worth having at all.
+-- was applied rather than the exact talent points, which is why the first signal
+-- leads.
 local function ActiveLoadout()
     local idOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not idOk or Util.IsSecret(configID) or type(configID) ~= "number" or configID <= 0 then
@@ -403,15 +406,16 @@ local function ActiveLoadout()
 
     local specID = CurrentSpecID()
     local liveString = ImportStringOf(configID)
-    local ownerID = specID and OwningLoadout(specID, liveString) or nil
+    local ownerByTalents = specID and OwningLoadout(specID, liveString) or nil
 
-    local bySelection = false
-    if not ownerID and specID then
-        local selectedID = SelectedSavedConfigID(specID)
-        if selectedID and IsSavedLoadout(selectedID) then
-            ownerID = selectedID
-            bySelection = true
-        end
+    local selectedID = specID and SelectedSavedConfigID(specID) or nil
+    if selectedID and not IsSavedLoadout(selectedID) then
+        selectedID = nil
+    end
+
+    local ownerID, bySelection = ownerByTalents, false
+    if selectedID then
+        ownerID, bySelection = selectedID, true
     end
 
     if ownerID then
@@ -2820,11 +2824,10 @@ function Sync:Loadouts()
             ownBars = ownBars + 1
         end
 
-        local current = (type(active) == "table" and active.configID == configID)
-        local marker = current and " |cff66ccff(active)|r" or ""
-        if not current and selectedID == configID then
-            marker = " |cff66ccff(selected)|r"
-        end
+        -- One marker, because the selection already decides which loadout wins:
+        -- a separate "(selected)" would always sit on the same line as "(active)".
+        local marker = (type(active) == "table" and active.configID == configID)
+            and " |cff66ccff(active)|r" or ""
 
         -- Whether these are the talents the character is running. This is what
         -- decides which set a capture is filed under, so it is worth a word.
@@ -2866,7 +2869,7 @@ function Sync:Loadouts()
     ns:Print(("  a capture now would file this under: %s%s"):format(
         liveKey == ACTIVE_SET and "the active set" or ("set \"%s\""):format(liveKey),
         (type(active) == "table" and active.bySelection)
-            and " (named by the talent UI selection, because the live talents differ)"
+            and " (named by the talent UI selection)"
             or ""))
     if not liveString then
         ns:Print("  the live talents are not readable (C_Traits.GenerateImportString), so a capture cannot tell which loadout it belongs to")

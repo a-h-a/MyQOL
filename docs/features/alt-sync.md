@@ -126,23 +126,27 @@ Switching talents to read a second set therefore costs the player their talents
 when anything goes wrong, for a convenience that the normal play pattern already
 provides. The command is gone.
 
-**A set is named by the loadout whose talents are live.** Since the config ID
-cannot answer "which loadout am I running", the talents do: an applied loadout
-serializes to the same import string as the live config, and
-`C_Traits.GenerateImportString(configID)` takes any config ID. On each capture the
-addon compares the live string with every saved loadout of the spec:
+**A set is named by the loadout the client has applied.** The config ID cannot
+answer "which loadout am I running" (it always reports the spec's working config),
+so two signals are asked, in this order:
 
-- one loadout matches → the capture is filed under that loadout's name, and the
-  record stamps its config ID and bar-set flag;
-- several match (a loadout saved from the live state is a copy) → the loadout the
-  talent UI has selected wins, because that is the player's own answer;
-- none match → the loadout the talent UI has *selected* names the set
-  (`C_ClassTalents.GetLastSelectedSavedConfigID`), because a bar set follows the
-  loadout the client applied and survives talent edits made afterwards; the stamp
+- **the talent UI's selection** (`C_ClassTalents.GetLastSelectedSavedConfigID`)
+  names the set, because it is what the client itself acts on: on login it loads
+  that loadout, and it survives talent edits made after applying it. The stamp
   records `bySelection` so the label reads `(own bars), selected in the talent UI`
-  rather than claiming a talent match;
-- neither answers (no selection, or a selection that is not a saved loadout) → the
-  capture keeps the base config's name, which is the working set.
+  instead of claiming a talent match;
+- **the talents** (`C_Traits.GenerateImportString`), because an applied loadout
+  *should* serialize to the live string. This is the fallback, and the primary
+  answer only when there is no selection;
+- neither answers (no selection, a selection that is no longer a valid config, and
+  no talent match) → the capture keeps the base config's name, the working set.
+
+The order used to be the other way round. It was swapped after a live read
+(2026-12-23, 12:11) showed a loadout that had been applied, selected, and
+committed by the client still answering `talents differ` on both saved loadouts:
+whatever a saved config serializes to, it is not reliably the live string, so the
+talents cannot lead. Nothing in the store depends on it — the selection names the
+set either way.
 
 The selection is a persisted preference, not a proof, and Blizzard treats it the
 same way: `ClassTalentsFrameMixin:CheckSetSelectedConfigID`
@@ -971,3 +975,38 @@ Open question carried over from the fourth read: both loadouts answer
 saved config ever serializes to the live string. That experiment is the next
 thing to run; nothing in the store depends on the answer, because the selection
 names the set either way.
+
+### Next day, sixth read (2026-12-23, 12:11) — one set, and the signals in their real order
+
+After a reload on the new build, the duplicate is gone and the tail has narrowed:
+
+```
+spec 3: unchanged, 30 slots, 1 macro(s), talents 105 chars, loadout "Raid" (own bars), selected in the talent UI, filed under set "Raid"
+spec 3 (ID 258), set "Raid": 30 slots sig 6ceca0d1, 1 macro(s), talents 105 chars, loadout "Raid" (own bars), selected in the talent UI, captured just now
+```
+
+Only `set "Raid"` is left for spec 3 (the `"Shadow"` copy is gone), the save says
+`unchanged` because the layout was already stored, and
+`no set stored yet for: M+` is down to the one set that really has no capture.
+
+This read also settles the experiment from the fourth: the client had re-applied
+`Raid` on login, `Raid` was the selection, the talents were committed — and both
+loadouts still answered `talents differ`. So a saved config does not reliably
+serialize to the live string on this client.
+
+Consequences, all applied:
+
+- the selection now **leads** in `ActiveLoadout`, with the talent match as the
+  fallback (a selection that is not a valid config falls through to it);
+- the loadout list prints one marker, `(active)`, on the loadout the set answer
+  follows. A separate `(selected)` marker would always have landed on that same
+  line, so it was removed rather than left as decoration;
+- the capture line no longer explains the selection with "because the live talents
+  differ" as if that were a defect; it names the signal and leaves the per-loadout
+  `talents as now` / `talents differ` column to say what the talents think.
+
+What is still unexplained, and now recorded as a client fact to re-check on a
+patch: whether `GenerateImportString` of a saved config can ever equal the live
+one. If it never can, the talent comparison is only useful for spotting that the
+live talents match *no* saved loadout, which is what `talents differ` on every
+line then means.

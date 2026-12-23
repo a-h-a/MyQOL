@@ -1878,17 +1878,20 @@ check(listed:find("a capture now would file this under: set \"dungeon\"", 1, tru
     "loadouts says which set a capture would file under", listed)
 
 -- The loadout the talent UI has selected and the config the character is running
--- are two different answers. Both are printed, so "which set am I looking at"
--- can be read instead of guessed.
+-- are two different answers, and the selection is the one the client acts on: it
+-- loads that loadout on login. So it is what the set answer follows, and the
+-- running config is printed beside it rather than instead of it.
 Wow.talents.activeConfigID = 7
 Wow.talents.lastSelectedConfigID = 9
 Wow.clearMessages()
 ns.HandleCommand("sync loadouts")
 local both = Wow.output()
-check(both:find("2. Raid [9] |cff66ccff(selected)|r", 1, true),
-    "loadouts marks the selected saved loadout", both)
+check(both:find("2. Raid [9] |cff66ccff(active)|r", 1, true),
+    "the selected loadout is the one the set answer follows", both)
 check(both:find("talent UI selection: config 9 \"Raid\"", 1, true),
     "loadouts names the selected config", both)
+check(both:find('a capture now would file this under: set "raid"', 1, true),
+    "the selection names the set even when the running config is another loadout", both)
 Wow.talents.lastSelectedConfigID = nil
 
 -- The active config is not always one of the saved loadouts. A list with no
@@ -1990,8 +1993,8 @@ ns.HandleCommand("sync loadouts")
 local edited = Wow.output()
 check(edited:find("2. Raid [9] |cff66ccff(active)|r - |cffffaa00own bars|r, talents differ", 1, true),
     "an edited talent set is attributed to the loadout the talent UI applied", edited)
-check(edited:find('a capture now would file this under: set "raid" (named by the talent UI selection, because the live talents differ)', 1, true),
-    "the set answer says the selection named it, not the talents", edited)
+check(edited:find('a capture now would file this under: set "raid" (named by the talent UI selection)', 1, true),
+    "the set answer says which signal named it", edited)
 
 -- And a capture files under that loadout instead of inventing a third set for an
 -- edit the player made on top of it.
