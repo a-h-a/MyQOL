@@ -31,8 +31,9 @@ is blocked on the owner, and **Test map** ties scenarios to tests.
 | Name a set after the loadout that is applied | done (selection first, talents as fallback) |
 | One record per layout | done |
 | Apply bars + macros to an alt | done, per set, with bar-set mismatch refusal |
-| Apply **talents** to an alt | **not done** — talents are captured only |
+| Apply **talents** to an alt | done, `/mq sync import <set>`: one set per command, built from node rows captured on the template character. **Never run in game yet.** |
 | Plan a mirror on an alt | done, `/mq sync mirror`: read-only, prints what would be updated, created, left alone, and which layout it would end on |
+| Move a set's bars onto an alt | done, `/mq sync apply <set>` (unchanged) |
 | Create / rename / delete **loadouts** on an alt | **not done** — the plan exists, nothing is written yet |
 | Re-apply on level-up | **not done** |
 
@@ -173,14 +174,14 @@ pins them down.
    `GetConfigInfo(configID).treeIDs` → `GetTreeNodes(treeID)` → `GetNodeInfo(configID,
    nodeID)`, laid out like Blizzard's own `CreateImportLoadoutEntryInfoFromTieredNode`
    (`{ nodeID, ranksGranted, ranksPurchased, selectionEntryID }`). No import-string
-   decoder, no `Blizzard_PlayerSpells` download. Still to confirm live that a list read
-   this way imports to the layout it was read from.
+   decoder, no `Blizzard_PlayerSpells` download. Built as `/mq sync import <set>`;
+   still to confirm live that rows read this way import to the layout they came from.
 4. **No automatic switching through every layout.** The sweep that activated each
    loadout in turn was removed and is not coming back: an unsaved working config
    cannot be restored, and a run that leaves the character on the wrong layout is
    worse than a manual step. Instead the trigger is manual: the command lists the
-   template's sets, the player picks one, and that one is created or updated with its
-   bars and macros. One layout per command.
+   template's sets, the player picks one, and that one is written. One layout per
+   command, and nothing applies on login (the owner's call).
 5. **Names must match.** A set is matched to a loadout by name (a config ID belongs to
    one character). A name taken by an unrelated layout does not become
    `Raid (2)`: it is reported as an extra, and the set is created only when the name

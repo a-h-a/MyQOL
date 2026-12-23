@@ -384,6 +384,7 @@ these two options gets picked:
 | `/mq sync bars` | which bars a template covers: shows the set with what each row holds, or sets it in bar numbers (`/mq sync bars 1 2 3`) |
 | `/mq sync loadouts` | this spec's talent loadouts with their config IDs, which one is active, which one the talent UI has selected, whether each keeps its own action bars, whether its talents are the ones you are running right now, and which set a capture would file the bars under |
 | `/mq sync mirror` | read-only plan for this character as an alt: per set whether it would update an existing loadout or create one, which of this character's loadouts the template does not define (reported, never deleted), and which layout the run would end on |
+| `/mq sync import <set>` | write one stored set's **talents** into a talent loadout on this character (`/mq sync apply <set>` still does its bars), and report which of the three things the client did with it |
 
 ### The flow, with two sets
 
@@ -633,6 +634,10 @@ Never run in game, so treat as unproven:
 - `/mq sync mirror`, which is read-only and offline-tested against fixtures. Running
   it on the priest alt is the check: the plan should name the same loadouts the
   talent UI shows, and `Other` (if it is still there) as not in the template.
+- The **talent rows** and `/mq sync import`: no in-game run has written talents yet.
+  The read half is cheap to check first — `/mq sync probe` prints
+  `import string N chars, M node row(s)`, and `M` must be a real count (30-ish for
+  one spec), not `0` and not "no readable".
 - The refusal paths: combat, vehicle, cursor, main-bar page, another bar-holding
   addon, bar-set mismatch, pages mismatch. Each is offline-tested only.
 - A class with no template (no apply) and a second class at all.
@@ -654,18 +659,61 @@ Never run in game, so treat as unproven:
 The scenarios in [alt-sync-scenarios](alt-sync-scenarios.md) are the target. These
 parts of it do not exist yet, and none of them is claimed as working:
 
-- mirroring talent **loadouts** onto an alt (create, rename, delete, activate).
-  `/mq sync mirror` prints the plan — which sets would be updated, which created,
-  which of this character's loadouts the template does not define, and which layout
-  it would end on — but writes nothing yet, and reports an extra loadout rather
-  than deleting it;
-- applying **talents**, which needs the import `entries` list rather than the
-  string (`C_ClassTalents.ImportLoadout` takes `{ nodeID, ranksGranted,
-  ranksPurchased, selectionEntryID }` rows — readable on the template character via
-  `C_Traits.GetTreeNodes` + `C_Traits.GetNodeInfo`, which is why no import-string
-  decoder is needed);
+- mirroring talent **loadouts** onto an alt as one run (create, rename, delete,
+  activate). `/mq sync mirror` prints the plan — which sets would be updated, which
+  created, which of this character's loadouts the template does not define, and
+  which layout it would end on — and `/mq sync import <set>` writes one set's
+  talents, but nothing deletes or renames a loadout, and the plan never writes;
 - re-applying a layout on `PLAYER_LEVEL_UP`;
 - removing a set when its loadout is deleted on the template character.
+
+### Writing talents onto an alt: what the client does
+
+The import string cannot be fed to the client. `C_ClassTalents.ImportLoadout`
+takes decoded rows (`{ nodeID, ranksGranted, ranksPurchased, selectionEntryID }`,
+one per entry for a tiered node) and only *also* accepts the string. Blizzard's
+decoder is Lua inside `Blizzard_PlayerSpells`
+(`ClassTalentImportExportMixin:ConvertToImportLoadoutEntryInfo`), so instead of
+copying it, the template character stores what the client's own export reads out of
+each node (`TalentNodes`, from `C_Traits.GetTreeNodes` + `GetNodeInfo`):
+
+| Stored | Read from the live node | Why |
+| --- | --- | --- |
+| `ranksGranted` | `activeRank - ranksPurchased > 0` | a rank the client gave away is not a rank paid for |
+| `ranksPurchased` | `ranksPurchased` | the absolute count; the string only carries it when it is not the node's maximum |
+| `selectionEntryID` | `activeEntry.entryID` | which option of a choice node was taken |
+| `tiered` | `type == Enum.TraitNodeType.Tiered` | a tiered node spreads its ranks over its entries, and that split needs each entry's size — read on the character doing the import |
+
+`/mq sync import <set>` imports into the config the client is editing and then reads
+back what happened, because the API does not say. Three outcomes, three reports:
+
+1. **A new loadout appeared.** The client allocates one (Blizzard gates its own
+   import on `CanCreateNewConfig`). If the character already had a loadout with that
+   name, the run says so — deleting the stale one is a talent-UI step, never a side
+   effect of an import.
+2. **The existing loadout was rewritten.** Nothing new in the list, and that
+   loadout's own talents now equal the set's.
+3. **The talents landed in the working config.** The config the import was handed is
+   the config it edited, which is this character's base config, not a loadout. Then
+   the report says to save it under the set's name in the talent UI — the talents are
+   live, but nothing named it.
+
+`/mq sync apply <set>` still does the bars, and the bar-set stamp decides whether they
+land on that loadout's own set or on the spec's shared one.
+
+Live checklist for the first run (an alt, one set):
+
+1. `/mq sync probe` → `import string N chars, M node row(s)` with `M` a real count
+   (30-ish for one spec), not `0` and not "no readable".
+2. `/mq sync mirror` → the plan names the set and has no
+   `no talent rows stored for` line.
+3. `/mq sync import m+` — a set whose talents differ from what the alt runs now.
+4. Read the report, then `/mq sync loadouts`: the new or rewritten loadout must be
+   listed, read `talents as now`, and be the set a capture would file under.
+5. `/mq sync apply m+` for the bars, and check the three rows in the UI.
+6. `/reload`: the client re-applies the selected loadout on login, so the talents and
+   the bars must both come back as steps 3–5 left them. That relog is also the check
+   for a low-level alt, where the client imports what the character can hold.
 
 ### Still to check in-game
 

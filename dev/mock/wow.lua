@@ -89,6 +89,22 @@ local Wow = {
         -- string equals the live one is the loadout that has been applied.
         importStrings = {},
         serializationVersion = 2,
+        -- The talent tree, as C_Traits reports it: treeIDs per config, the node
+        -- IDs of each tree, per-node info, and per-entry sizes for tiered nodes.
+        treeNodes = {},          -- treeID -> { nodeID, ... }
+        nodeInfo = {},           -- nodeID -> { type, ranksPurchased, activeRank, maxRanks, entryIDs, activeEntry }
+        entryInfo = {},          -- entryID -> { maxRanks }
+        createdConfigIDs = {},   -- what RequestNewConfig hands out, in order
+        -- What ImportLoadout does with the entries it is given: "rewrite" writes
+        -- them into the config it was handed, "create" allocates a new loadout
+        -- from createdConfigIDs and reports a fresh ID in the list. The live
+        -- client has to answer which one it does; both are modelled so the addon
+        -- can be shown to handle either.
+        importBehaviour = "create",
+        importRefusal = nil,     -- an error string that makes ImportLoadout fail
+        rewriteConfigID = nil,   -- which config a rewrite lands in, when not the one handed over
+        imports = {},            -- every ImportLoadout call: { configID, name, entries, importString }
+        loadCalls = {},          -- every LoadConfig call: { configID, autoApply }
     },
 }
 
@@ -347,6 +363,19 @@ function Wow.install()
             SpecAgnosticTracked = 6,
             EquipSlotEssential = 7,
             EquipSlotTracked = 8,
+        },
+        -- TraitConstantsDocumentation.lua, unchanged in 12.1.7.
+        TraitNodeType = {
+            Single = 0,
+            Tiered = 1,
+            Selection = 2,
+            SubTreeSelection = 3,
+        },
+        LoadConfigResult = {
+            Error = 0,
+            NoChangesNecessary = 1,
+            LoadInProgress = 2,
+            Ready = 3,
         },
     }
 
@@ -716,6 +745,79 @@ function Wow.install()
         GetConfigIDsBySpecID = function()
             return Wow.talents.configIDs
         end,
+        -- The client's own import, as the talent frame calls it. The live client
+        -- is gated on CanCreateNewConfig, which says an import allocates a
+        -- loadout; whether it also rewrites an existing one is not documented, so
+        -- `importBehaviour` models both and the addon has to cope with either.
+        CanCreateNewConfig = function()
+            return Wow.talents.canAdd ~= false
+        end,
+        ImportLoadout = function(configID, entries, name, importString)
+            Wow.talents.imports = Wow.talents.imports or {}
+            Wow.talents.createdConfigIDs = Wow.talents.createdConfigIDs or {}
+            if Wow.talents.importRefusal then
+                return false, Wow.talents.importRefusal
+            end
+            if type(entries) ~= "table" then
+                return false, "bad entries"
+            end
+
+            table.insert(Wow.talents.imports, {
+                configID = configID,
+                name = name,
+                entries = entries,
+                importString = importString,
+            })
+
+            if Wow.talents.importBehaviour == "create" then
+                local newID = Wow.talents.createdConfigIDs[#Wow.talents.imports]
+                    or (9000 + #Wow.talents.imports)
+                table.insert(Wow.talents.configIDs, newID)
+                Wow.talents.configInfo[newID] = {
+                    name = name,
+                    usesSharedActionBars = false,
+                }
+                Wow.talents.importStrings[newID] = importString
+                return true
+            end
+
+            -- In place: a config now holds the imported talents. Which one is
+            -- the client's own business, so `rewriteConfigID` models a client
+            -- that writes into the loadout it was told about rather than into the
+            -- config it was handed.
+            local target = Wow.talents.rewriteConfigID or configID
+            Wow.talents.importStrings[target] = importString
+            return true
+        end,
+        RequestNewConfig = function(name)
+            Wow.talents.createdConfigIDs = Wow.talents.createdConfigIDs or {}
+            if Wow.talents.canAdd == false then
+                return false
+            end
+            table.insert(Wow.talents.createdConfigIDs, 9000 + #Wow.talents.createdConfigIDs + 1)
+            return true
+        end,
+        DeleteConfig = function(configID)
+            for index, candidate in ipairs(Wow.talents.configIDs) do
+                if candidate == configID then
+                    table.remove(Wow.talents.configIDs, index)
+                    return true
+                end
+            end
+            return false
+        end,
+        -- Answers (result, changeError, newLearnedNodeIDs) like the client, and
+        -- records the call: a loadout that is switched to is the only way its own
+        -- bars become the live ones.
+        LoadConfig = function(configID, autoApply)
+            Wow.talents.loadCalls = Wow.talents.loadCalls or {}
+            table.insert(Wow.talents.loadCalls, { configID = configID, autoApply = autoApply })
+            if Wow.talents.loadResult ~= nil then
+                return Wow.talents.loadResult, Wow.talents.loadError, {}
+            end
+            Wow.talents.activeConfigID = configID
+            return Enum.LoadConfigResult.Ready, nil, {}
+        end,
         -- The loadout the talent UI last selected for a spec: a different
         -- question from GetActiveConfigID, and the client answers both.
         GetLastSelectedSavedConfigID = function()
@@ -738,6 +840,35 @@ function Wow.install()
                 return Wow.talents.importString
             end
             return ("config:%d:%s"):format(configID, Wow.talents.importString)
+        end,
+        -- The talent tree reads the importer needs. Node and entry data is tree
+        -- data: it answers for any config of that spec, which is how an addon
+        -- reads a layout's nodes while the character runs something else.
+        GetTreeNodes = function(treeID)
+            return Wow.talents.treeNodes[treeID] or {}
+        end,
+        GetNodeInfo = function(configID, nodeID)
+            local node = Wow.talents.nodeInfo[nodeID]
+            if not node then
+                return nil
+            end
+            local entryIDs = node.entryIDs or { nodeID * 10 }
+            return {
+                ID = nodeID,
+                type = node.type or Enum.TraitNodeType.Single,
+                ranksPurchased = node.ranksPurchased or 0,
+                activeRank = node.activeRank or node.ranksPurchased or 0,
+                maxRanks = node.maxRanks or 1,
+                entryIDs = entryIDs,
+                activeEntry = node.activeEntry or { entryID = entryIDs[1] },
+            }
+        end,
+        GetEntryInfo = function(configID, entryID)
+            local entry = Wow.talents.entryInfo[entryID]
+            if not entry then
+                return nil
+            end
+            return { ID = entryID, maxRanks = entry.maxRanks }
         end,
         GetConfigInfo = function(configID)
             local info = Wow.talents.configInfo[configID]

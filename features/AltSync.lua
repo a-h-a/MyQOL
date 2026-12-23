@@ -555,6 +555,18 @@ local function SetLabel(record, key)
     return ("set \"%s\""):format(tostring(key))
 end
 
+-- How a record's talents are summarised: the string's size, and how many node
+-- rows can be written from it. A record captured before the rows existed says
+-- "0 node(s)", which is what `/mq sync import` refuses on.
+local function DescribeTalents(talents)
+    if type(talents) ~= "table" then
+        return "none"
+    end
+    local length = type(talents.importString) == "string" and #talents.importString or 0
+    local nodes = type(talents.nodes) == "table" and #talents.nodes or 0
+    return ("%d chars, %d node(s)"):format(length, nodes)
+end
+
 --------------------------------------------------------------------------
 -- Saved data
 --
@@ -1119,6 +1131,74 @@ end
 -- The stored form is the import string, not a Blizzard loadout name: a
 -- character can have an active config and zero saved loadouts, and the alt
 -- that imports the template never had the loadout to begin with.
+-- A config's talent tree as rows `C_ClassTalents.ImportLoadout` can be fed.
+--
+-- The import string alone is not enough to write talents on another character:
+-- `ImportLoadout(configID, entries, name, importString)` takes decoded entries,
+-- and Blizzard's decoder lives in Blizzard_PlayerSpells, which an addon does not
+-- get to use. What it decodes to is known, though, because the client's own
+-- export writes the same numbers into the string
+-- (Blizzard_ClassTalentImportExport.lua:WriteLoadoutContent):
+--
+--     selected  = ranksPurchased > 0 or the node has a granted rank
+--     granted   = activeRank - ranksPurchased > 0   (the rank nobody paid for)
+--     purchased = ranksPurchased                    (an absolute count)
+--
+-- and a selection node's choice is `activeEntry.entryID`. The rows are stored as
+-- they are read, one per node: a tiered node's ranks have to be split across its
+-- entries, and that split needs each entry's size, which is read on the character
+-- doing the importing (see ImportEntries).
+--
+-- nil means "the client would not say", never "no talents": a record without
+-- rows can still be diffed and applied, it just cannot be imported elsewhere.
+local function TalentNodes(configID)
+    local ok, info = Call(C_Traits and C_Traits.GetConfigInfo, configID)
+    if not ok or type(info) ~= "table" or type(info.treeIDs) ~= "table" then
+        return nil
+    end
+
+    local nodeTypes = Enum and Enum.TraitNodeType
+    local rows = {}
+
+    for _, treeID in ipairs(info.treeIDs) do
+        local treeOk, nodeIDs = Call(C_Traits and C_Traits.GetTreeNodes, treeID)
+        if treeOk and type(nodeIDs) == "table" then
+            for _, nodeID in ipairs(nodeIDs) do
+                local nodeOk, node = Call(C_Traits and C_Traits.GetNodeInfo, configID, nodeID)
+                if nodeOk and type(node) == "table" and not Util.IsSecret(node.ranksPurchased) then
+                    local purchased = tonumber(node.ranksPurchased)
+                    local activeRank = Util.IsSecret(node.activeRank) and nil or tonumber(node.activeRank)
+                    local granted = (activeRank and purchased and activeRank - purchased > 0) and 1 or 0
+
+                    if granted == 1 or (purchased and purchased > 0) then
+                        local entryID
+                        if type(node.activeEntry) == "table"
+                            and type(node.activeEntry.entryID) == "number" then
+                            entryID = node.activeEntry.entryID
+                        elseif type(node.entryIDs) == "table" then
+                            entryID = node.entryIDs[1]
+                        end
+                        if entryID then
+                            rows[#rows + 1] = {
+                                nodeID = nodeID,
+                                ranksGranted = granted,
+                                ranksPurchased = granted == 1 and 0 or (purchased or 0),
+                                selectionEntryID = entryID,
+                                tiered = (nodeTypes and node.type == nodeTypes.Tiered) or false,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #rows == 0 then
+        return nil
+    end
+    return rows
+end
+
 local function CaptureTalents(specIndex, specID)
     local activeOk, configID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
     if not activeOk or configID == nil then
@@ -1139,7 +1219,71 @@ local function CaptureTalents(specIndex, specID)
         configID = configID,
         specID = specID,
         specIndex = specIndex,
+        -- The same layout as rows, for characters that cannot read the string
+        -- back but can be handed the rows.
+        nodes = TalentNodes(configID),
     }
+end
+
+-- The stored node rows as the entries `C_ClassTalents.ImportLoadout` takes, read
+-- against a config of *this* character.
+--
+-- The rows are per node, the API wants per entry, and only a tiered node differs:
+-- its ranks are spread over the node's entries in order until they run out, one
+-- row per entry that got any (Blizzard's own
+-- `CreateImportLoadoutEntryInfoFromTieredNode`). Each entry's size comes from the
+-- client here, because it is tree data for the spec, not for the character the
+-- rows were read on.
+function Sync:ImportEntries(rows, configID)
+    if type(rows) ~= "table" or #rows == 0 then
+        return nil, "the set has no talent rows"
+    end
+
+    local entries = {}
+    for _, row in ipairs(rows) do
+        if row.tiered then
+            local nodeOk, node = Call(C_Traits and C_Traits.GetNodeInfo, configID, row.nodeID)
+            local entryIDs = nodeOk and type(node) == "table" and node.entryIDs or nil
+            if type(entryIDs) ~= "table" or #entryIDs == 0 then
+                return nil, ("this character cannot read the entries of talent node %s"):format(
+                    Describe(row.nodeID))
+            end
+
+            local remaining = row.ranksPurchased or 0
+            for index, entryID in ipairs(entryIDs) do
+                local entryOk, entry = Call(C_Traits and C_Traits.GetEntryInfo, configID, entryID)
+                local maxRanks
+                if entryOk and type(entry) == "table" and not Util.IsSecret(entry.maxRanks) then
+                    maxRanks = tonumber(entry.maxRanks)
+                end
+                if maxRanks and maxRanks > 0 then
+                    local ranks = math.min(remaining, maxRanks)
+                    local granted = (index == 1) and (row.ranksGranted or 0) or 0
+                    if ranks > 0 or granted > 0 then
+                        entries[#entries + 1] = {
+                            nodeID = row.nodeID,
+                            ranksGranted = granted,
+                            ranksPurchased = ranks,
+                            selectionEntryID = entryID,
+                        }
+                    end
+                    remaining = remaining - ranks
+                end
+            end
+        else
+            entries[#entries + 1] = {
+                nodeID = row.nodeID,
+                ranksGranted = row.ranksGranted or 0,
+                ranksPurchased = row.ranksPurchased or 0,
+                selectionEntryID = row.selectionEntryID,
+            }
+        end
+    end
+
+    if #entries == 0 then
+        return nil, "the stored talent rows came out empty"
+    end
+    return entries
 end
 
 --------------------------------------------------------------------------
@@ -1711,7 +1855,12 @@ local function ProbeTalents()
 
     local talents = CaptureTalents()
     if talents then
-        ns:Print(("  talents: import string %d chars"):format(#talents.importString))
+        -- The rows are what an import needs; the string alone is not enough, so
+        -- both are reported. `GetTreeNodes`/`GetNodeInfo` are what a client can
+        -- stop answering, and that would only show up here.
+        ns:Print(("  talents: import string %d chars, %s node row(s)"):format(
+            #talents.importString,
+            type(talents.nodes) == "table" and #talents.nodes or "no readable"))
     else
         ns:Print("  talents: no readable import string")
     end
@@ -2458,7 +2607,7 @@ function Sync:Show()
         ns:Print(("  spec %s (ID %s), %s: %d slots sig %s, %d macro(s), talents %s, loadout %s, captured %s"):format(
             Describe(specIndex), DescribeSpecID(record.specID), SetLabel(record, key),
             record.filled or 0, signature, #(record.macros or {}),
-            record.talents and ("%d chars"):format(#record.talents.importString) or "|cffff5555none|r",
+            record.talents and DescribeTalents(record.talents) or "|cffff5555none|r",
             DescribeLoadout(record.loadout),
             DescribeAge(record.capturedAt)))
     end
@@ -2501,7 +2650,7 @@ local function Save()
     -- alt has to name, so it is printed here rather than left to be guessed.
     ns:Print(("spec %s: %s, %d slots, %d macro(s), talents %s, loadout %s, filed under %s"):format(
         Describe(record.specIndex), message, record.filled or 0, #(record.macros or {}),
-        record.talents and ("%d chars"):format(#record.talents.importString) or "none",
+        record.talents and DescribeTalents(record.talents) or "none",
         DescribeLoadout(record.loadout), SetLabel(record, record.setKey)))
 end
 
@@ -3131,8 +3280,252 @@ function Sync:Mirror()
         ns:Print(("  would end on: %s%s"):format(activate.name, how))
     end
 
-    ns:Print("  read-only plan: nothing was written; the write path is not built yet")
-    ns:Print("  when it writes: bars and macros from the set, talents imported as far as this character's level allows")
+    -- Which sets cannot be written yet: a capture from before the rows existed
+    -- (or from a client that would not read the tree) still has its import
+    -- string, so this is a "capture it again", not a broken record.
+    local thin = {}
+    for _, action in ipairs(actions) do
+        local record = sets[action.setKey]
+        if not (type(record) == "table" and type(record.talents) == "table"
+            and type(record.talents.nodes) == "table") then
+            thin[#thin + 1] = action.name or DescribeSet(record, action.setKey)
+        end
+    end
+    if #thin > 0 then
+        ns:Print(("  no talent rows stored for: %s - capture %s again on the template character first"):format(
+            table.concat(thin, ", "), #thin == 1 and "it" or "them"))
+    end
+
+    ns:Print("  read-only plan: nothing was written")
+    ns:Print("  /mq sync import <set> writes one set's talents here; /mq sync apply <set> its bars")
+end
+
+-- How long to wait for the server to hand back the loadout it created. A loadout
+-- switch was measured at a few seconds, so the same shape is used here.
+local IMPORT_POLL = 0.5
+local IMPORT_POLLS = 20
+
+-- An ID this spec has that `known` does not. The client does not answer which
+-- config its import created, so its own list is read once the server has caught
+-- up; the last new ID wins, because a list that grew by two (a stray create from
+-- the talent UI) is not something to guess between.
+local function NewConfigID(specID, known)
+    local ok, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if not ok or type(configIDs) ~= "table" then
+        return nil
+    end
+
+    local found
+    for _, configID in ipairs(configIDs) do
+        if not known[configID] then
+            found = configID
+        end
+    end
+    return found
+end
+
+-- Writes one stored set's talents into a talent loadout on this character.
+--
+-- Talents only, and one set per command: writing talents is the destructive half
+-- of a mirror, and a run that does several of them is a run nobody can watch.
+-- The bars follow with `/mq sync apply`, which already knows how to put a set on
+-- a character's bars.
+--
+-- The client's own wording is followed here. Blizzard imports into the config it
+-- is editing (`C_ClassTalents.ImportLoadout(configID, entries, name, string)`,
+-- with `configID` from the frame it is showing), and its import is gated on
+-- `CanCreateNewConfig`, which says an import *allocates a loadout* rather than
+-- rewriting one. Which of the two the client did is not something the API
+-- answers, so it is read back from the client's own list and reported: creating a
+-- second loadout where the character already had one is the case that needs the
+-- player's own hand in the talent UI.
+function Sync:Import(wanted)
+    local db = Db()
+    local classFile = ClassFile()
+    local specIndex = CurrentSpec()
+    if not db or not classFile or not specIndex then
+        ns:Print("cannot identify this character")
+        return
+    end
+
+    local sets = StoredSets(db, classFile, specIndex)
+    if not sets then
+        ns:Print(("alt sync import: nothing stored for %s spec %s; /mq sync show lists what exists"):format(
+            classFile, Describe(specIndex)))
+        return
+    end
+
+    local record, reason, setKey = ResolveSet(db, classFile, specIndex, wanted)
+    if not record then
+        ns:Print(reason)
+        return
+    end
+
+    local specID = CurrentSpecID(specIndex) or select(1, SpecInfo(specIndex))
+    if not specID then
+        ns:Print("cannot identify this character's spec ID, so its loadouts cannot be listed")
+        return
+    end
+
+    -- A set captured on another spec holds another tree's node IDs.
+    local storedSpecID = type(record.talents) == "table" and record.talents.specID or nil
+    if type(storedSpecID) == "number" and storedSpecID > 0 and storedSpecID ~= specID then
+        ns:Print(("alt sync import: %s was captured on spec ID %s, this character runs %s"):format(
+            SetLabel(record, setKey), DescribeSpecID(storedSpecID), DescribeSpecID(specID)))
+        return
+    end
+
+    local nodes = type(record.talents) == "table" and record.talents.nodes or nil
+    if type(nodes) ~= "table" then
+        ns:Print(("alt sync import: %s has an import string but no talent rows; capture it again on the template character"):format(
+            SetLabel(record, setKey)))
+        return
+    end
+
+    local name = record.setName
+    if type(name) ~= "string" or name == "" then
+        ns:Print(("alt sync import: %s has no loadout name, and a loadout needs one"):format(
+            SetLabel(record, setKey)))
+        return
+    end
+
+    local canWrite, writeReason = CanWrite()
+    if not canWrite then
+        ns:Print("alt sync import refused: " .. tostring(writeReason))
+        return
+    end
+
+    local changeOk, canChange, _, changeError = Call(
+        C_ClassTalents and C_ClassTalents.CanChangeTalents)
+    if changeOk and canChange == false then
+        ns:Print(("alt sync import refused: the client will not change talents now%s"):format(
+            changeError and (": " .. tostring(changeError)) or ""))
+        return
+    end
+
+    if not Exists(C_ClassTalents, "ImportLoadout") then
+        ns:Print("this client cannot import a talent loadout (C_ClassTalents.ImportLoadout)")
+        return
+    end
+
+    local liveOk, liveConfigID = Call(C_ClassTalents and C_ClassTalents.GetActiveConfigID)
+    if not liveOk or type(liveConfigID) ~= "number" then
+        ns:Print("the client will not name the config it is editing, so nothing was written")
+        return
+    end
+
+    local entries, entryReason = Sync:ImportEntries(nodes, liveConfigID)
+    if not entries then
+        ns:Print("alt sync import refused: " .. tostring(entryReason))
+        return
+    end
+
+    -- What this character already has, so the answer can say whether the import
+    -- created a loadout or rewrote one.
+    local known, targetID = {}, nil
+    local idsOk, configIDs = Call(C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID, specID)
+    if idsOk and type(configIDs) == "table" then
+        for _, configID in ipairs(configIDs) do
+            known[configID] = true
+            local theirName = ConfigMeta(configID)
+            if theirName and theirName:lower() == name:lower() then
+                targetID = configID
+            end
+        end
+    end
+
+    ns:Print(("alt sync import: %s, %s onto this character (%d node(s) stored, sent as %d entr%s)"):format(
+        classFile, SetLabel(record, setKey), #nodes, #entries, #entries == 1 and "y" or "ies"))
+
+    local calledOk, success, importError = Call(C_ClassTalents.ImportLoadout,
+        liveConfigID, entries, name, record.talents.importString)
+    if not calledOk then
+        ns:Print("  the client refused the import before doing anything, so nothing was written")
+        return
+    end
+    if not success then
+        ns:Print(("  the client refused the import: %s"):format(Describe(importError)))
+        return
+    end
+
+    local polls = 0
+
+    local function load(configID)
+        local loadOk, result, loadError = Call(C_ClassTalents.LoadConfig, configID, true)
+        if not loadOk then
+            ns:Print(("  it could not be switched to; select \"%s\" in the talent UI"):format(name))
+            return
+        end
+
+        local ready = Enum and Enum.LoadConfigResult and result == Enum.LoadConfigResult.Ready
+        ns:Print(("  %s%s"):format(
+            ready and "loaded it: the talents on this character are the set's now"
+                or ("the client is committing it (%s)"):format(Describe(result)),
+            loadError and (", " .. tostring(loadError)) or ""))
+        ns:Print(("  its bars follow with /mq sync apply %s"):format(name))
+    end
+
+    -- Three answers, because the client gives none of them itself: it created a
+    -- loadout, it rewrote one, or it wrote into the config it was editing (which
+    -- is this character's working config, not a loadout anyone can find later).
+    -- Each needs different words, and the third needs the player to save it.
+    local function finish(newID, rewrittenID)
+        if newID then
+            ns:Print(("  the client created loadout \"%s\" [%d]"):format(name, newID))
+            if targetID and targetID ~= newID then
+                ns:Print(("  this character already had \"%s\" [%d], and the import made a second loadout instead of rewriting it; delete the old one in the talent UI"):format(
+                    name, targetID))
+            end
+            load(newID)
+        elseif rewrittenID and rewrittenID == targetID then
+            ns:Print(("  the client rewrote \"%s\" [%d] in place"):format(name, targetID))
+            load(targetID)
+        elseif rewrittenID then
+            ns:Print(("  the client put the talents into config %d, the config it edits, and not into a loadout"):format(
+                rewrittenID))
+            ns:Print(("  save it as \"%s\" in the talent UI: this character is running the set, but has no loadout of that name yet"):format(
+                name))
+            ns:Print(("  its bars follow with /mq sync apply %s"):format(name))
+        else
+            ns:Print("  the client accepted the import but nothing readable changed; open the talent UI once and /mq sync loadouts shows what it did")
+        end
+    end
+
+    local function holds(configID)
+        return configID ~= nil and ImportStringOf(configID) == record.talents.importString
+    end
+
+    local function look()
+        polls = polls + 1
+        local newID = NewConfigID(specID, known)
+        if newID then
+            finish(newID)
+            return
+        end
+
+        -- A rewrite leaves the ID list alone, so the configs involved are read
+        -- back rather than waiting out the cap for a create that never comes.
+        if holds(liveConfigID) then
+            finish(nil, liveConfigID)
+            return
+        end
+        if holds(targetID) then
+            finish(nil, targetID)
+            return
+        end
+        if polls >= IMPORT_POLLS then
+            finish(nil, nil)
+            return
+        end
+
+        C_Timer.After(IMPORT_POLL, look)
+    end
+
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(IMPORT_POLL, look)
+    else
+        look()
+    end
 end
 
 local HELP = {
@@ -3149,6 +3542,7 @@ local HELP = {
     "slots                - every action slot by bar, to match the UI to slot numbers",
     "loadouts             - this spec's talent loadouts and which bar set each uses",
     "mirror               - what mirroring this class's sets here would do (read-only)",
+    "import <set>         - write one set's talents into a loadout here (bars: apply)",
 }
 
 local function PrintHelp()
@@ -3217,6 +3611,8 @@ ns:NewFeature({
                 Sync:Loadouts()
             elseif verb == "mirror" then
                 Sync:Mirror()
+            elseif verb == "import" then
+                Sync:Import(restOfLine)
             else
                 PrintHelp()
             end

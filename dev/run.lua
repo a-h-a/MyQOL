@@ -2585,6 +2585,241 @@ do
 end
 
 --------------------------------------------------------------------------
+-- Alt sync: talent rows, and writing them onto another character
+--
+-- The import string is not something a loadout can be written from: the import
+-- API takes decoded entries, and Blizzard's decoder lives in an addon's own Lua.
+-- What the decoder reads is known (the client's export writes the same numbers
+-- into the string), so the template character stores the rows and the importing
+-- character only has to lay them out the way the client expects.
+--------------------------------------------------------------------------
+
+do
+    -- Reuses the outer namespace instead of declaring one: this chunk is at Lua
+    -- 5.1's 200-local limit.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.talents = {
+        activeConfigID = 25754,
+        configIDs = {},
+        configInfo = {
+            [25754] = { name = "Shadow", usesSharedActionBars = false, treeIDs = { 7001 } },
+        },
+        importString = string.rep("R", 105),
+        importStrings = {},
+        serializationVersion = 2,
+        treeNodes = { [7001] = { 100, 200, 300, 400 } },
+        nodeInfo = {
+            -- Paid in full: one rank nobody gave away.
+            [100] = {
+                type = Enum.TraitNodeType.Single, ranksPurchased = 1, activeRank = 1,
+                maxRanks = 1, entryIDs = { 1001 }, activeEntry = { entryID = 1001 },
+            },
+            -- Granted: the client put a rank in and nobody paid for it.
+            [200] = {
+                type = Enum.TraitNodeType.Single, ranksPurchased = 0, activeRank = 1,
+                maxRanks = 1, entryIDs = { 2001 }, activeEntry = { entryID = 2001 },
+            },
+            -- Tiered: three ranks spread over two entries.
+            [300] = {
+                type = Enum.TraitNodeType.Tiered, ranksPurchased = 3, activeRank = 3,
+                maxRanks = 4, entryIDs = { 3001, 3002 }, activeEntry = { entryID = 3001 },
+            },
+            -- Selection: the second of two options is the chosen one.
+            [400] = {
+                type = Enum.TraitNodeType.Selection, ranksPurchased = 1, activeRank = 1,
+                maxRanks = 1, entryIDs = { 4001, 4002 }, activeEntry = { entryID = 4002 },
+            },
+        },
+        entryInfo = { [3001] = { maxRanks = 2 }, [3002] = { maxRanks = 2 } },
+    }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+    ns.db.sync.bars = { 1, 2, 3 }
+    ns.HandleCommand("sync template")
+
+    local captured = setOf(ns.db, "HUNTER", 1, "shadow")
+    local rows = captured and captured.talents and captured.talents.nodes
+    check(type(rows) == "table" and #rows == 4,
+        "a capture stores one row per selected node", rows and #rows)
+    check(rows and rows[1].nodeID == 100 and rows[1].ranksPurchased == 1
+        and rows[1].ranksGranted == 0 and rows[1].selectionEntryID == 1001,
+        "a paid node keeps its rank count and its entry", rows and rows[1].ranksPurchased)
+    check(rows and rows[2].ranksGranted == 1 and rows[2].ranksPurchased == 0,
+        "a granted rank is stored as granted, not as a rank paid for",
+        rows and rows[2].ranksGranted)
+    check(rows and rows[3].tiered == true and rows[3].ranksPurchased == 3,
+        "a tiered node keeps its total, and is marked as tiered",
+        rows and rows[3].ranksPurchased)
+    check(rows and rows[4].selectionEntryID == 4002,
+        "a choice node stores the entry that was chosen", rows and rows[4].selectionEntryID)
+
+    -- The rows as the client's import wants them, read against this character.
+    local entries = ns.AltSync:ImportEntries(rows, 25754)
+    check(type(entries) == "table" and #entries == 5,
+        "a tiered node becomes one row per entry, the rest one each", entries and #entries)
+    check(entries and entries[1].nodeID == 100 and entries[1].ranksPurchased == 1
+        and entries[1].ranksGranted == 0,
+        "the paid node is sent as it was stored", entries and entries[1].ranksPurchased)
+    check(entries and entries[3].nodeID == 300 and entries[3].ranksPurchased == 2
+        and entries[3].selectionEntryID == 3001,
+        "the tiered node's ranks fill its first entry first",
+        entries and entries[3].ranksPurchased)
+    check(entries and entries[4].nodeID == 300 and entries[4].ranksPurchased == 1
+        and entries[4].selectionEntryID == 3002,
+        "and the rest go to the next entry", entries and entries[4].ranksPurchased)
+end
+
+do
+    -- The write path, with this character as an alt of the class. Every scenario
+    -- starts from the same fixture, because a run leaves the client in a
+    -- different state (a new loadout, a different active config) and the next
+    -- check has to be about one thing.
+    ns = freshLoad()
+    Wow.playerName = "Tester"
+    Wow.playerClass = "HUNTER"
+    Wow.actionBar = { [1] = { type = "spell", id = 133 } }
+    Wow.fire("ADDON_LOADED", "MyQol")
+    Wow.fire("PLAYER_LOGIN")
+
+    -- `loadouts` is { [configID] = name } for the loadouts this alt already has.
+    local function reset(behaviour, loadouts)
+        local configIDs, configInfo, importStrings = {}, {}, {}
+        for configID, name in pairs(loadouts or {}) do
+            configIDs[#configIDs + 1] = configID
+            configInfo[configID] = { name = name, usesSharedActionBars = true }
+            importStrings[configID] = string.rep("O", 105)
+        end
+        table.sort(configIDs)
+
+        Wow.talents = {
+            activeConfigID = 25754,
+            configIDs = configIDs,
+            configInfo = configInfo,
+            importString = string.rep("O", 105),
+            importStrings = importStrings,
+            serializationVersion = 2,
+            imports = {},
+            loadCalls = {},
+            createdConfigIDs = {},
+            importBehaviour = behaviour or "create",
+        }
+        Wow.talents.configInfo[25754] = { name = "Shadow", usesSharedActionBars = false }
+
+        ns.db.sync.templates.HUNTER = { [1] = { raid = {
+            setName = "Raid",
+            bars = { [1] = { type = "spell", id = 133 } },
+            loadout = { name = "Raid", savedLoadout = true, sharedBars = false },
+            talents = {
+                importString = string.rep("T", 105),
+                specID = 253,
+                nodes = {
+                    { nodeID = 100, ranksGranted = 0, ranksPurchased = 1, selectionEntryID = 1001 },
+                },
+            },
+        } } }
+        Wow.clearMessages()
+    end
+
+    -- The client allocates a loadout for an import (CanCreateNewConfig gates the
+    -- import in Blizzard's own UI), so this is what a first run looks like.
+    reset("create")
+    ns.HandleCommand("sync import raid")
+    Wow.runTimers()
+
+    local out = Wow.output()
+    check(#Wow.talents.imports == 1, "the import is one call", #Wow.talents.imports)
+    check(#Wow.talents.imports == 1 and Wow.talents.imports[1].name == "Raid",
+        "the loadout is named after the set", Wow.talents.imports[1] and Wow.talents.imports[1].name)
+    check(#Wow.talents.imports == 1 and #Wow.talents.imports[1].entries == 1,
+        "the stored rows are sent as entries",
+        Wow.talents.imports[1] and #Wow.talents.imports[1].entries)
+    check(out:find('the client created loadout "Raid" [9001]', 1, true),
+        "the report says what the client did with it", out)
+    check(out:find("loaded it", 1, true), "and that it was switched to", out)
+    check(out:find("its bars follow with /mq sync apply Raid", 1, true),
+        "and what the bars still need", out)
+    check(#Wow.talents.loadCalls == 1 and Wow.talents.loadCalls[1].configID == 9001,
+        "the loadout the client made is the one loaded",
+        Wow.talents.loadCalls[1] and Wow.talents.loadCalls[1].configID)
+
+    -- The name is already taken by this character's own loadout: the import makes
+    -- a second one, and the report has to say which one is now stale.
+    reset("create", { [9] = "Raid" })
+    ns.HandleCommand("sync import raid")
+    Wow.runTimers()
+    out = Wow.output()
+    check(out:find('the client created loadout "Raid" [9001]', 1, true)
+        and out:find('this character already had "Raid" [9]', 1, true),
+        "a duplicate loadout is reported instead of silently doubling up", out)
+
+    -- A client that rewrites the loadout it was told about: nothing new appears in
+    -- the list, and the report has to say so rather than call it a create.
+    reset("rewrite", { [9] = "Raid" })
+    Wow.talents.rewriteConfigID = 9
+    ns.HandleCommand("sync import raid")
+    Wow.runTimers()
+    out = Wow.output()
+    check(out:find('the client rewrote "Raid" [9] in place', 1, true),
+        "a rewritten loadout is reported as rewritten", out)
+    check(#Wow.talents.loadCalls == 1 and Wow.talents.loadCalls[1].configID == 9,
+        "and the rewritten loadout is the one loaded",
+        Wow.talents.loadCalls[1] and Wow.talents.loadCalls[1].configID)
+
+    -- The case that needs the player: the talents land in the config the client
+    -- edits, which is this character's working config, not a loadout.
+    reset("rewrite", { [9] = "Raid" })
+    ns.HandleCommand("sync import raid")
+    Wow.runTimers()
+    out = Wow.output()
+    check(out:find("put the talents into config 25754", 1, true),
+        "writing into the working config is called out", out)
+    check(out:find('save it as "Raid" in the talent UI', 1, true),
+        "and says what to do about it", out)
+
+    -- Refusals: nothing written, and each says why.
+    reset("create")
+    Wow.talents.importRefusal = "you have no free loadout slots"
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("the client refused the import: you have no free loadout slots", 1, true),
+        "a refusal from the client is passed on", Wow.output())
+    check(#Wow.talents.loadCalls == 0, "and nothing is switched to after a refusal",
+        #Wow.talents.loadCalls)
+
+    reset("create")
+    ns.db.sync.templates.HUNTER[1].raid.talents.nodes = nil
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("has an import string but no talent rows", 1, true),
+        "a set captured before the rows existed says to capture it again", Wow.output())
+
+    reset("create")
+    ns.db.sync.templates.HUNTER[1].raid.talents.specID = 258
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("was captured on spec ID 258, this character runs 253", 1, true),
+        "a set from another spec is refused before anything is written", Wow.output())
+
+    reset("create")
+    Wow.talents.canChange = false
+    Wow.talents.changeError = "You cannot change talents right now."
+    ns.HandleCommand("sync import raid")
+    check(Wow.output():find("the client will not change talents now", 1, true),
+        "a locked talent system refuses the import", Wow.output())
+    check(#Wow.talents.imports == 0, "and no import is attempted while locked",
+        #Wow.talents.imports)
+
+    -- The plan and the write are two commands on purpose: `mirror` never writes,
+    -- and it says which sets could not be written yet.
+    reset("create")
+    ns.db.sync.templates.HUNTER[1].raid.talents.nodes = nil
+    ns.HandleCommand("sync mirror")
+    check(Wow.output():find("no talent rows stored for: Raid", 1, true),
+        "the plan names the sets that cannot be imported", Wow.output())
+    check(#Wow.talents.imports == 0, "and the plan wrote nothing", #Wow.talents.imports)
+end
+
+--------------------------------------------------------------------------
 -- Report
 --------------------------------------------------------------------------
 
